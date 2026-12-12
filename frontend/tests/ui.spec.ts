@@ -106,6 +106,8 @@ test('new chat selects a project independently and saves its command there',asyn
   // selected item asynchronously, so blind key presses race on a fast runner.
   const option=(name:string)=>page.getByRole('option',{name,exact:true});
   await expect(option('Core Drone OS')).toHaveAttribute('data-highlighted','');
+  // Keys only reach the list once focus has moved into it.
+  await expect(option('Core Drone OS')).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(option('Работа и проекты')).toHaveAttribute('data-highlighted','');
   await page.keyboard.press('Enter');
