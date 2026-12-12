@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'claude/**', 'codex/**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  router:
+    name: Router (Go + shell)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: router
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: router/go.mod
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - name: Cross-build ARM64 router
+        run: GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags='-s -w' -o router-arm64 .
+      - name: Shell syntax
+        run: for f in *.sh ../disable_router.sh ../tools/station_check.sh ../tools/test_station_check.sh; do sh -n "$f"; done
+      - run: sh test_install.sh
+      - run: sh test_supervisor.sh
+      - run: sh ../tools/test_station_check.sh
+
+  python-linux:
+    name: Python (portable subset, Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r requirements.txt pytest
+      # Shell transactions run against a local POSIX sh here; on Windows they need WSL StationLab.
+      - run: >
+          python -m pytest -q
+          test_transaction.py test_backend.py test_routes.py test_management.py
+          test_project_api.py test_voice_archive.py test_archive_worker.py
+          test_archive_queue.py test_archive_writer.py test_archive_files.py test_archive_report.py
+          test_archive_file_job.py test_archive_attachment_worker.py
+          test_archive_control.py test_station_snapshot.py test_diagnostics.py test_session_recorder.py test_archive_history.py
+
+  python-windows:
+    name: Python (full suite, Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q
+
+  frontend:
+    name: Frontend (build + Playwright)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright test --trace off
+        env:
+          CI: '1'
+
+  native-patch:
+    name: Native patch applies to Alisa Voice 0.3.10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check patches against pinned upstream
+        run: |
+          git clone --quiet https://github.com/rison1337/Alisa-ChatGPT-voice-assistant upstream
+          cd upstream
+          git checkout --quiet 24806ecaea2258bbaa0c779ebceb9fdfeebc66fb
+          git apply --check ../native/patches/alisa-voice-0.3.10.patch
+          git apply ../native/patches/alisa-voice-0.3.10.patch

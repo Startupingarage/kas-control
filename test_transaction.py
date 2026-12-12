@@ -1,8 +1,24 @@
-"""Run generated shell transactions against an isolated fake station in WSL."""
-import hashlib,json,subprocess,unittest,uuid,shlex
+"""Run generated shell transactions against an isolated fake station.
+
+On Windows the fake station lives in the StationLab WSL distribution, as on
+the owner's machine. On Linux (CI) the same scripts run in a local POSIX sh.
+"""
+import hashlib,json,os,shutil,subprocess,unittest,uuid,shlex
 import backend
 from test_backend import settings,PROJECT
 
+def _shell_command():
+    if os.name!='nt':return ['sh','-s'] if shutil.which('sh') else None
+    if not shutil.which('wsl.exe'):return None
+    try:
+        names=subprocess.run(['wsl.exe','-l','-q'],capture_output=True,timeout=15).stdout.decode('utf-16-le','ignore')
+    except (OSError,subprocess.SubprocessError):return None
+    if 'StationLab' not in names:return None
+    return ['wsl.exe','-d','StationLab','-u','stationuser','--','sh','-s']
+
+SHELL=_shell_command()
+
+@unittest.skipUnless(SHELL,'needs POSIX sh or the StationLab WSL distribution')
 class ShellTransactionTests(unittest.TestCase):
     def setUp(self):
         self.root='/tmp/kas-control-test-'+uuid.uuid4().hex
@@ -31,7 +47,7 @@ echo idle > "$B/phase"
         backend.B,backend.BACKUPS=self.old_base,self.old_backups
 
     def shell(self,script):
-        return subprocess.run(['wsl.exe','-d','StationLab','-u','stationuser','--','sh','-s'],input=script.encode(),capture_output=True,timeout=30)
+        return subprocess.run(SHELL,input=script.encode(),capture_output=True,timeout=30)
 
     def transaction(self,title,expected=None):
         doc,_=backend.make_settings(self.doc,PROJECT,None,title)
