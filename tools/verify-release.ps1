@@ -8,7 +8,8 @@ Verifies Kas Control release files against paired .sha256 files or SHA256SUMS.
 .\tools\verify-release.ps1 --local 'C:\Downloads'
 .NOTES
 Set GITHUB_TOKEN for private GitHub releases.
-Exit codes are 0 for no mismatches, 1 for mismatch, and 2 for errors.
+Exit codes: 0 all verified or unchecked, 1 mismatch (or unchecked with -Strict), 2 error.
+Large assets download for minutes on slow links; progress goes to the host.
 #>
 [CmdletBinding()]
 param(
@@ -20,7 +21,10 @@ param(
     [Parameter(Position = 1)]
     [Alias('-local')]
     [ValidateNotNullOrEmpty()]
-    [string] $Local
+    [string] $Local,
+
+    # Treat files without any checksum as a failure.
+    [switch] $Strict
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,6 +38,8 @@ function Get-AssetPath([string] $Name) {
         return $asset
     }
 
+    # Host output, not pipeline output: keeps the ok/mismatch lines parseable.
+    Write-Host "downloading $Name ..."
     Invoke-WebRequest @requestOptions -Uri "$releasesUrl/assets/$asset" -Headers $binaryHeaders -OutFile $tempFile
     return $tempFile
 }
@@ -113,6 +119,9 @@ try {
             $expected = $sums[$name]
         } else {
             Write-Output "no-checksum $name"
+            if ($Strict) {
+                $exitCode = 1
+            }
             continue
         }
 
