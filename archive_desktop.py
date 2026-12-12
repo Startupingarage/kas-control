@@ -17,6 +17,19 @@ BASE='https://chatgpt.com/backend-api'
 # Single-line JSON payloads can acquire visual line breaks around styled links.
 EDITOR_TEXT="(e=>e?.children.length===1&&e.firstElementChild.tagName==='P'&&!e.querySelector('br,div,p p')?e.textContent:e?.innerText)"
 
+HISTORY_KEEP=120
+
+def write_status(root,report):
+    """Write status.json; a completed run also leaves status-<ms>.json for archive_report.py."""
+    atomic_json(root/'status.json',report)
+    completed=report.get('completed_at')
+    if type(completed) not in (int,float):return
+    try:
+        atomic_json(root/f'status-{int(completed*1000)}.json',report)
+        # About two months of the twice-daily schedule; older copies are only history.
+        for old in sorted(root.glob('status-*.json'))[:-HISTORY_KEEP]:old.unlink(missing_ok=True)
+    except OSError:pass
+
 def progress_status(root,report,ordinary=None):
     if ordinary is not None:
         report['ordinary']=dict(ordinary)
@@ -24,7 +37,7 @@ def progress_status(root,report,ordinary=None):
     waiting=report.get('voice_phase') not in (None,'idle') or report.get('ordinary',{}).get('deferred')=='voice_active'
     report.update(note='voice_active' if waiting else 'running',heartbeat_at=time.time())
     report.pop('completed_at',None)
-    atomic_json(root/'status.json',report)
+    write_status(root,report)
 
 def final_note(root,report,monitor,status):
     ordinary=report.get('ordinary',{})
@@ -39,7 +52,7 @@ def deadline_status(root,report,monitor):
     report.setdefault('ordinary',{})['deferred']='batch_limit'
     report.update(completed_at=time.time(),note=final_note(root,report,monitor,{'phase':report.get('voice_phase','idle')}))
     report.pop('processing_source',None)
-    atomic_json(root/'status.json',report)
+    write_status(root,report)
 
 
 class ArchiveCloud:
@@ -238,7 +251,7 @@ def prepare_batch(root,controller,deadline=None):
     if ordinary:report['ordinary']=ordinary
     report['note']='browser_needed' if needs_browser else final_note(root,report,monitor,status)
     report.pop('processing_source',None)
-    atomic_json(root/'status.json',report)
+    write_status(root,report)
     return (needs_browser or bool(ordinary.get('pending'))) and not rate_limit_delay(root,monitor)
 
 
@@ -253,7 +266,7 @@ def prepare_with_retry(root,controller,limit=360,wait=time.sleep,deadline=None):
         ordinary=report.get('ordinary',{})
         for key in totals:
             totals[key]+=ordinary.get(key,0);ordinary[key]=totals[key]
-        atomic_json(root/'status.json',report)
+        write_status(root,report)
         if needs_browser:
             if time.monotonic()>=deadline:
                 deadline_status(root,report,QueueMonitor(root/'observations.json'));return False
@@ -268,7 +281,7 @@ def prepare_with_retry(root,controller,limit=360,wait=time.sleep,deadline=None):
                         'waiting_voice' if report.get('note')=='voice_active' or any(i.get('state')=='voice_busy' for i in monitor.items.values()) else
                         'waiting_connection')
         report['heartbeat_at']=time.time();report.pop('completed_at',None)
-        atomic_json(root/'status.json',report)
+        write_status(root,report)
         wait(min(max(delay,1),remaining,15))
     return False
 
@@ -315,7 +328,7 @@ def run(window,root,once=False,deadline=None):
                             time.time()-j.get('stable_since',0)<30 for i in candidates):break
                         report.update(monitor.report(candidates))
                         report.update(processing_source=cid,heartbeat_at=time.time())
-                        atomic_json(root/'status.json',report)
+                        write_status(root,report)
                         try:
                             state=worker.process(item,time.time())
                             monitor.update(cid,time.time(),state=state)
@@ -361,7 +374,7 @@ def run(window,root,once=False,deadline=None):
             report['completed_at']=time.time()
             report['note']=final_note(root,report,monitor,status)
             report.pop('processing_source',None)
-            atomic_json(root/'status.json',report)
+            write_status(root,report)
             if once:
                 if rate_limit_delay(root,monitor)>=max(0,deadline-time.monotonic()) and rate_limit_delay(root,monitor):break
                 ordinary_retry=report.get('ordinary',{}).get('retry_after')
@@ -423,7 +436,7 @@ def main():
             try:report=json.loads((root/'status.json').read_text(encoding='utf-8'))
             except (OSError,ValueError):pass
             report.update(pid=os.getpid(),completed_at=time.time(),error={'type':type(error).__name__,'message':str(error)[:200]},note='error')
-            atomic_json(root/'status.json',report)
+            write_status(root,report)
             return
         if time.monotonic()>=deadline:
             deadline_status(root,json.loads((root/'status.json').read_text(encoding='utf-8')),QueueMonitor(root/'observations.json'));return

@@ -46,7 +46,8 @@ jobs:
           test_project_api.py test_voice_archive.py test_archive_worker.py
           test_archive_queue.py test_archive_writer.py test_archive_files.py test_archive_report.py
           test_archive_file_job.py test_archive_attachment_worker.py
-          test_archive_control.py test_station_snapshot.py test_diagnostics.py test_session_recorder.py test_verify_release.py
+          test_archive_control.py test_station_snapshot.py test_diagnostics.py test_session_recorder.py
+          test_verify_release.py test_archive_history.py
 
   python-windows:
     name: Python (full suite, Windows)

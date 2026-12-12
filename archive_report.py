@@ -1,7 +1,8 @@
 """Report locally recorded archive activity without running the worker.
 
-For history, keep one final copy of status.json per run as status-*.json in
-the state directory. The worker overwrites status.json and observations.json.
+History comes from status-*.json: the worker keeps one final copy of
+status.json per completed run (archive_desktop.write_status, last 120 runs).
+status.json and observations.json themselves are overwritten on each run.
 If the process start was recorded separately, include it as started_at (Unix
 seconds) in the saved copy. Otherwise, times describe the observed portion.
 New sources are IDs first seen in saved queues. Verified texts combine dated
