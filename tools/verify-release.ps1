@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-Verifies Kas Control release files against paired .sha256 files.
+Verifies Kas Control release files against paired .sha256 files or SHA256SUMS.
 .EXAMPLE
 .\tools\verify-release.ps1 -Tag v4.0
 .EXAMPLE
@@ -83,21 +83,40 @@ try {
         $tempFile = [IO.Path]::GetTempFileName()
     }
 
+    # Shared SHA256SUMS / SHA256SUMS.txt cover files without a paired .sha256.
+    $sumsNames = @('SHA256SUMS', 'SHA256SUMS.txt')
+    $sums = @{}
+    foreach ($sumsName in $sumsNames) {
+        if ($assets.ContainsKey($sumsName)) {
+            foreach ($sumsLine in (Get-Content -LiteralPath (Get-AssetPath $sumsName) -Encoding UTF8)) {
+                if ($sumsLine -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$' -and -not $sums.ContainsKey($Matches[2])) {
+                    $sums[$Matches[2]] = $Matches[1]
+                }
+            }
+        }
+    }
+
     foreach ($entry in ($assets.GetEnumerator() | Sort-Object -Property Key -CaseSensitive)) {
         $name = $entry.Key
-        if ($name.EndsWith('.sha256', [StringComparison]::Ordinal)) {
+        if ($name.EndsWith('.sha256', [StringComparison]::Ordinal) -or $sumsNames -contains $name) {
             continue
         }
 
         $checksumName = "$name.sha256"
-        if (-not $assets.ContainsKey($checksumName)) {
+        $expected = $null
+        if ($assets.ContainsKey($checksumName)) {
+            $line = Get-Content -LiteralPath (Get-AssetPath $checksumName) -Encoding UTF8 -TotalCount 1
+            if ($line -match '^\s*([0-9a-fA-F]{64})(?=\s|$)') {
+                $expected = $Matches[1]
+            }
+        } elseif ($sums.ContainsKey($name)) {
+            $expected = $sums[$name]
+        } else {
             Write-Output "no-checksum $name"
             continue
         }
 
-        $line = Get-Content -LiteralPath (Get-AssetPath $checksumName) -Encoding UTF8 -TotalCount 1
-        if ($line -match '^\s*([0-9a-fA-F]{64})(?=\s|$)') {
-            $expected = $Matches[1]
+        if ($expected) {
             $actual = (Get-FileHash -LiteralPath (Get-AssetPath $name) -Algorithm SHA256).Hash
             if ($actual -ieq $expected) {
                 Write-Output "ok $name"
