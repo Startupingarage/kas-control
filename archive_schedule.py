@@ -7,6 +7,8 @@ import time
 import math
 from backend import ControlError
 
+_timer_status_lock=threading.Lock()
+
 
 def preference_path():
     return Path(os.environ['LOCALAPPDATA'])/'KasControl/archive-mode.json'
@@ -17,15 +19,29 @@ def enabled():
     return json.loads(path.read_text(encoding='utf-8')).get('hourly',False) if path.exists() else False
 
 
-def timer_status():
+def _read_timer_status(path):
     try:
-        status=json.loads(preference_path().with_name('archive-timer.json').read_text(encoding='utf-8'))
-        value=status.get('automatic_error','') if isinstance(status,dict) else ''
-        result={'automatic_error':value[:200] if isinstance(value,str) else ''}
-        due=status.get('next_run_at') if isinstance(status,dict) else None
-        if type(due) in (int,float) and math.isfinite(due) and due>0:result['next_run_at']=due
-        return result
-    except (OSError,ValueError):return {'automatic_error':''}
+        status=json.loads(path.read_text(encoding='utf-8'))
+        return status if isinstance(status,dict) else {}
+    except (OSError,ValueError):return {}
+
+def timer_status():
+    status=_read_timer_status(preference_path().with_name('archive-timer.json'))
+    value=status.get('automatic_error','')
+    result={'automatic_error':value[:200] if isinstance(value,str) else ''}
+    due=status.get('next_run_at')
+    if type(due) in (int,float) and math.isfinite(due) and due>0:result['next_run_at']=due
+    return result
+
+def write_timer_status(path,error,**fields):
+    from archive_worker import atomic_json
+    with _timer_status_lock:
+        status=_read_timer_status(path)
+        status.update(fields,automatic_error=error[:200])
+        try:
+            path.parent.mkdir(parents=True,exist_ok=True)
+            atomic_json(path,status,temporary=path.with_suffix(f'.{os.getpid()}.tmp'))
+        except OSError:pass
 
 def timer_error():return timer_status()['automatic_error']
 
@@ -55,13 +71,7 @@ class AppArchiveTimer:
 
     def _publish_error(self):
         path=preference_path().with_name('archive-timer.json')
-        try:
-            path.parent.mkdir(parents=True,exist_ok=True)
-            temporary=path.with_suffix('.tmp')
-            temporary.write_text(json.dumps({'automatic_error':self.last_error,'next_run_at':self.next_run_at,
-                                             'interval_seconds':self.interval}),encoding='utf-8')
-            os.replace(temporary,path)
-        except OSError:pass
+        write_timer_status(path,self.last_error,next_run_at=self.next_run_at,interval_seconds=self.interval)
 
     def start(self):
         self._publish_error();self.thread.start()
@@ -75,7 +85,7 @@ class AppArchiveTimer:
             # Missed runs collapse to one attempt; never replay a backlog on startup.
             self.next_run_at=time.time()+self.interval
             try:
-                if enabled():self.archive.start()
+                if enabled():self.archive.start(wait_for_start=True)
                 self.last_error=''
             except Exception as error:self.last_error=str(error)[:200]
             self._publish_error()

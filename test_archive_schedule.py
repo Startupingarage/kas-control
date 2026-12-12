@@ -6,6 +6,22 @@ from backend import ControlError
 from tray_app import SingleInstance
 
 class ScheduleTests(unittest.TestCase):
+    def test_timer_publishes_early_exit_of_the_real_archive_control(self):
+        from archive_control import ArchiveControl
+        from archive_schedule import timer_error
+        timer=AppArchiveTimer(ArchiveControl());timer.next_run_at=0
+        def wait(_):
+            if timer.next_run_at:timer.stopped.set()
+            return False
+        timer.changed.wait=wait
+        with patch('archive_schedule.enabled',return_value=True), \
+             patch('archive_control.shutil.disk_usage',return_value=Mock(free=1024**3)), \
+             patch('archive_control.subprocess.Popen') as popen:
+            popen.return_value.wait.return_value=4
+            timer.run()
+        self.assertIn('Архиватор не запустился (код 4)',timer_error())
+        self.assertEqual(timer_error(),timer.last_error)
+
     def test_due_and_missed_runs_start_once_and_persist_next_deadline(self):
         from archive_schedule import preference_path
         import json
@@ -51,7 +67,7 @@ class ScheduleTests(unittest.TestCase):
     def test_timer_failure_is_available_to_a_disposable_ui_and_restart_clears_it(self):
         from archive_schedule import timer_error
         archive=Mock();seen=threading.Event()
-        def fail():seen.set();raise RuntimeError('cannot start worker')
+        def fail(**_):seen.set();raise RuntimeError('cannot start worker')
         archive.start.side_effect=fail
         with patch('archive_schedule.enabled',return_value=True):
             timer=AppArchiveTimer(archive,interval=.02);timer.start()
@@ -67,7 +83,7 @@ class ScheduleTests(unittest.TestCase):
             path.write_text(value,encoding='utf-8');self.assertEqual(timer_error(),'')
 
     def test_unwritable_timer_status_does_not_disable_hourly_runs(self):
-        archive=Mock();seen=threading.Event();archive.start.side_effect=seen.set
+        archive=Mock();seen=threading.Event();archive.start.side_effect=lambda **_:seen.set()
         with patch('archive_schedule.enabled',return_value=True),patch('archive_schedule.os.replace',side_effect=PermissionError):
             timer=AppArchiveTimer(archive,interval=.02);timer.start()
             self.assertTrue(seen.wait(2));timer.stop()
@@ -88,7 +104,7 @@ class ScheduleTests(unittest.TestCase):
             with self.assertRaises(ControlError):set_enabled('unknown')
 
     def test_enabled_timer_starts_existing_worker_and_exit_stops_future_starts(self):
-        archive=Mock();started=threading.Event();archive.start.side_effect=started.set
+        archive=Mock();started=threading.Event();archive.start.side_effect=lambda **_:started.set()
         with patch('archive_schedule.enabled',return_value=True):
             timer=AppArchiveTimer(archive,interval=.03);timer.start()
             self.assertTrue(started.wait(2));timer.stop()
@@ -103,7 +119,7 @@ class ScheduleTests(unittest.TestCase):
 
     def test_worker_failure_does_not_kill_the_timer(self):
         archive=Mock();seen=threading.Event()
-        def fail():seen.set();raise RuntimeError('cannot start worker')
+        def fail(**_):seen.set();raise RuntimeError('cannot start worker')
         archive.start.side_effect=fail
         with patch('archive_schedule.enabled',return_value=True):
             timer=AppArchiveTimer(archive,interval=.02);timer.start()

@@ -5,12 +5,28 @@ import re
 from pathlib import Path
 from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError, Timeout as CurlTimeout
 
-from backend import validate_id
+from backend import ControlError, validate_id
 from voice_archive import ArchiveError, archive_message, make_record, verify_archive, verify_closed_source, visible_snapshot
+
+FORBIDDEN_BACKOFF=(3600,6*3600,24*3600,7*86400)
 
 
 class NotSubmitted(RuntimeError):
     """The transport confirms that no message submission was attempted."""
+
+
+class ConversationForbidden(ControlError):
+    def __init__(self,cid):
+        super().__init__('Conversation read HTTP 403')
+        self.conversation_id=cid
+
+
+def forbidden_read(detail):
+    return detail=='Conversation read HTTP 403' or detail.startswith('Conversation read HTTP 403:')
+
+
+def _forbidden_delay(checks):
+    return FORBIDDEN_BACKOFF[min(checks,len(FORBIDDEN_BACKOFF))-1]
 
 
 class QueueMonitor:
@@ -18,9 +34,13 @@ class QueueMonitor:
     def __init__(self,path):
         self.path=Path(path)
         self.items=json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {}
+        self.forbidden_probes=set()
         for cid,item in self.items.items():
             if item.get('state')=='error':
                 detail=item.get('detail','')
+                if forbidden_read(detail):
+                    self.update(cid,item.get('checked_at',0),error=ControlError(detail))
+                    continue
                 if 'Voice is active or its state is not confirmed' in detail:item['state']='voice_busy'
                 elif 'Non-text attachments require a separate verified backup' in detail:item['state']='attachments'
             if item.get('content_state'):continue
@@ -29,7 +49,20 @@ class QueueMonitor:
                 kinds=[k for k in ('empty','missing') if item.get('checks',{}).get(k)]
                 if len(kinds)==1:item['content_state']=kinds[0]
 
-    def ready(self,cid,now):return now>=self.items.get(cid,{}).get('retry_at',0)
+    def ready(self,cid,now):return cid not in self.forbidden_probes and now>=self.items.get(cid,{}).get('retry_at',0)
+
+    def forbidden(self,cid):return self.items.get(cid,{}).get('state')=='forbidden'
+
+    def forbidden_target(self,cid):
+        return self.forbidden(cid) or any(
+            item.get('state')=='forbidden' and item.get('forbidden_id')==cid for item in self.items.values()
+        )
+
+    def runnable(self,cid,now):return not self.forbidden(cid) and self.ready(cid,now)
+
+    def defer_forbidden(self,cid,now):
+        item=self.items[cid]
+        item['retry_at']=now+_forbidden_delay(item.get('checks',{}).get('forbidden',1))
 
     def throttled(self,now):
         return any(i['state']=='rate_limited' and i.get('retry_at',0)>now for i in self.items.values())
@@ -40,14 +73,18 @@ class QueueMonitor:
         return max(0,min(times)-now) if times else None
 
     def priority(self,cid,job_state):
-        if job_state in ('deleting','copied','submitting','pending'):return 0
-        return 1 if self.items.get(cid,{}).get('state','waiting')=='waiting' else 2
+        state=self.items.get(cid,{}).get('state','waiting')
+        if state=='forbidden':return 4
+        if state=='error':return 3
+        if job_state in ('deleting','copied','pending'):return 0
+        return 1 if job_state=='submitting' or state=='waiting' else 2
 
     def update(self,cid,now,state=None,error=None):
         previous=self.items.get(cid,{})
         detail=str(error)[:200] if error else ''
         if error:
-            if 'Empty session is awaiting final persistence' in detail:state,delay='empty',3600
+            if forbidden_read(detail):state,delay='forbidden',0
+            elif 'Empty session is awaiting final persistence' in detail:state,delay='empty',3600
             elif 'No user transcript to archive' in detail:state,delay='empty',300
             elif 'Source is missing without a verified deletion receipt' in detail:state,delay='missing',3600
             elif '429' in detail:
@@ -64,10 +101,15 @@ class QueueMonitor:
         else:delay=0
         content=previous.get('content_state') if state in ('rate_limited','voice_busy','temporary_error') else state if state in ('empty','missing') else None
         checks=dict(previous.get('checks',{}))
-        if state in ('empty','missing'):
+        if state in ('empty','missing','forbidden'):
             checks[state]=checks.get(state,0)+1
-            if checks[state]>1:delay=3600 if state=='empty' else 86400
-        self.items[cid]={'state':state,'content_state':content,'checked_at':now,'retry_at':now+delay,'detail':detail,'checks':checks}
+            if state=='forbidden':delay=_forbidden_delay(checks[state])
+            elif checks[state]>1:delay=3600 if state=='empty' else 86400
+        item={'state':state,'content_state':content,'checked_at':now,'retry_at':now+delay,'detail':detail,'checks':checks}
+        if state=='forbidden':
+            read_error=error if isinstance(error,ConversationForbidden) else getattr(error,'__cause__',None)
+            item['forbidden_id']=getattr(read_error,'conversation_id',previous.get('forbidden_id',cid))
+        self.items[cid]=item
 
     def report(self,candidates):
         self.items={i['conversation_id']:self.items.get(i['conversation_id'],{'state':'waiting'}) for i in candidates}
@@ -75,16 +117,21 @@ class QueueMonitor:
         states=[x.get('content_state') or x['state'] for x in self.items.values()]
         return {'remaining_sources':sum(s not in ('empty','missing','deleted') for s in states),
                 'empty_sources':states.count('empty'),'missing_sources':states.count('missing'),
-                'blocked_sources':sum(s in ('blocked_draft','error','attachments','temporary_error') for s in states),
+                'forbidden_sources':states.count('forbidden'),
+                'blocked_sources':sum(s in ('blocked_draft','error','attachments','temporary_error','forbidden') for s in states),
                 'queue':[{'source_id':i['conversation_id'],'title':i.get('title'),'project_id':i.get('gizmo_id'),
                           **self.items[i['conversation_id']]} for i in candidates]}
 
 
-def atomic_json(path, value):
-    temporary=path.with_suffix('.tmp')
-    with temporary.open('w',encoding='utf-8') as f:
-        json.dump(value,f,ensure_ascii=False,indent=2);f.flush();os.fsync(f.fileno())
-    os.replace(temporary,path)
+def atomic_json(path, value, *, temporary=None):
+    temporary=temporary if temporary is not None else path.with_suffix('.tmp')
+    try:
+        with temporary.open('w',encoding='utf-8') as f:
+            json.dump(value,f,ensure_ascii=False,indent=2);f.flush();os.fsync(f.fileno())
+        os.replace(temporary,path)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def verified_archive_draft(text,root):
@@ -150,6 +197,7 @@ class ArchiveWorker:
     def __init__(self,root,cloud,write,closed_state):
         self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True)
         self.cloud=cloud;self.write=write;self.closed_state=closed_state
+        self.monitor=QueueMonitor(self.root/'observations.json')
         self.bindings_path=self.root/'bindings.json'
         self.bindings=json.loads(self.bindings_path.read_text(encoding='utf-8')) if self.bindings_path.exists() else {}
 
@@ -194,6 +242,7 @@ class ArchiveWorker:
                 other=json.loads(path.read_text(encoding='utf-8'));record=other['record'];other_id=validate_id(record['source_id'])
                 if (other_id==cid or path.name!='job-'+other_id+'.json' or other.get('state')!='pending'
                         or record['project_id']!=job['record']['project_id'] or now-other['stable_since']<30):continue
+                if not self.monitor.runnable(other_id,now) or self.monitor.priority(other_id,'pending')!=0:continue
                 snapshot=(self.root/other['snapshot']).resolve()
                 if snapshot.parent!=self.root.resolve():continue
                 saved=json.loads(snapshot.read_text(encoding='utf-8'))
@@ -210,6 +259,7 @@ class ArchiveWorker:
         project=validate_id(identity.get('gizmo_id'))
         job=self.job(cid)
         if job.get('state')=='deleted':return 'deleted'
+        if self.monitor.forbidden(cid):raise ConversationForbidden(cid)
         self._closed({'source_id':cid,'project_id':project})
         copied_at_entry=job.get('state')=='copied'
         if copied_at_entry:archive=self.cloud.read(job['archive_id'])
