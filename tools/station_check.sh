@@ -266,8 +266,9 @@ function check_system(proc,    id, path, line, fields, available, free, source) 
     close(path)
     source = uint(available) ? "MemAvailable" : "MemFree"
     if (source == "MemFree") available = free
+    # Below ~32 MiB the native client and router start competing with the kernel cache.
     if (uint(available))
-        check("memory", "ok", "{\"kib\":" available ",\"source\":\"" source "\"}")
+        check("memory", available >= 32768 ? "ok" : "warn", "{\"kib\":" available ",\"source\":\"" source "\"}")
     else
         problem("memory", "warn", "free memory unavailable")
 }

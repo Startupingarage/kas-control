@@ -150,7 +150,8 @@ assert stale["router_status"] == {"ready": True, "age_s": 120}
 print("PASS 120s status, zombie router and missing DNS head (overall=fail)")
 
 invalid = report("invalid_routes_and_disconnected", "fail", routes="fail", voice="fail",
-                 prepare_chats_v1="warn", router_status="fail", project_pool="warn", dns="warn")
+                 prepare_chats_v1="warn", router_status="fail", project_pool="warn", dns="warn",
+                 memory="warn")
 assert invalid["router_status"] == {"ready": False, "age_s": 0}
 assert invalid["voice"] == {"phase": "active", "agent_connected": False}
 assert invalid["memory"] == {"kib": 4096, "source": "MemFree"}
