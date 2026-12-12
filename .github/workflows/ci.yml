@@ -25,9 +25,10 @@ jobs:
       - name: Cross-build ARM64 router
         run: GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags='-s -w' -o router-arm64 .
       - name: Shell syntax
-        run: for f in *.sh ../disable_router.sh; do sh -n "$f"; done
+        run: for f in *.sh ../disable_router.sh ../tools/station_check.sh ../tools/test_station_check.sh; do sh -n "$f"; done
       - run: sh test_install.sh
       - run: sh test_supervisor.sh
+      - run: sh ../tools/test_station_check.sh
 
   python-linux:
     name: Python (portable subset, Linux)
