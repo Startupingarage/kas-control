@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError, Timeout as CurlTimeout
 
+import archive_library
 from backend import ControlError, validate_id
 from voice_archive import ArchiveError, archive_message, make_record, verify_archive, verify_closed_source, visible_snapshot
 
@@ -31,8 +32,9 @@ def _forbidden_delay(checks):
 
 class QueueMonitor:
     """Observations do not alter archive jobs or authorize deletion."""
-    def __init__(self,path):
+    def __init__(self,path,*,library_report=None):
         self.path=Path(path)
+        self.library_report=library_report
         self.items=json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {}
         self.forbidden_probes=set()
         for cid,item in self.items.items():
@@ -115,12 +117,15 @@ class QueueMonitor:
         self.items={i['conversation_id']:self.items.get(i['conversation_id'],{'state':'waiting'}) for i in candidates}
         atomic_json(self.path,self.items)
         states=[x.get('content_state') or x['state'] for x in self.items.values()]
-        return {'remaining_sources':sum(s not in ('empty','missing','deleted') for s in states),
+        report={'remaining_sources':sum(s not in ('empty','missing','deleted') for s in states),
                 'empty_sources':states.count('empty'),'missing_sources':states.count('missing'),
                 'forbidden_sources':states.count('forbidden'),
                 'blocked_sources':sum(s in ('blocked_draft','error','attachments','temporary_error','forbidden') for s in states),
                 'queue':[{'source_id':i['conversation_id'],'title':i.get('title'),'project_id':i.get('gizmo_id'),
                           **self.items[i['conversation_id']]} for i in candidates]}
+        if self.library_report is not None:
+            report.update(self.library_report(candidates))
+        return report
 
 
 def atomic_json(path, value, *, temporary=None):
@@ -197,7 +202,10 @@ class ArchiveWorker:
     def __init__(self,root,cloud,write,closed_state):
         self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True)
         self.cloud=cloud;self.write=write;self.closed_state=closed_state
-        self.monitor=QueueMonitor(self.root/'observations.json')
+        self.library_root=(self.root.parent if self.root.name.casefold()=='archive' else self.root)/'Library'
+        self._library_stored={}
+        self._library_errors={}
+        self.monitor=QueueMonitor(self.root/'observations.json',library_report=self._library_report)
         self.bindings_path=self.root/'bindings.json'
         self.bindings=json.loads(self.bindings_path.read_text(encoding='utf-8')) if self.bindings_path.exists() else {}
 
@@ -207,6 +215,42 @@ class ArchiveWorker:
 
     def save(self,cid,job):
         atomic_json(self.root/('job-'+validate_id(cid)+'.json'),job)
+
+    def _store_library(self,identity,job=None):
+        cid=identity['conversation_id']
+        try:
+            if job is None and cid in self._library_stored:
+                return
+            job=self.job(cid) if job is None else job
+            name=job.get('snapshot','')
+            if not name.startswith('source-') or name==self._library_stored.get(cid):
+                return
+            self._library_stored.pop(cid,None)
+            record=job['record']
+            if record.get('empty_session'):
+                self._library_stored[cid]=name
+                return
+            if Path(name).name!=name:
+                raise ValueError('Invalid source snapshot path')
+            snapshot,saved_record=archive_library.read_snapshot(self.root/name)
+            if saved_record!=record or record['source_id']!=cid:
+                raise ValueError('Library snapshot does not match the archive job')
+            project=record['project_id']
+            title=snapshot.get('project_title')
+            if identity.get('gizmo_id')==project:
+                title=identity.get('project_name') or title
+            archive_library.store(self.library_root,project,title,snapshot,record)
+            self._library_stored[cid]=name
+        except Exception as error:
+            self._library_errors[cid]=type(error).__name__
+
+    def _library_report(self,candidates):
+        # Both preflight and the browser pass report the queue, even when pending jobs are skipped.
+        for identity in candidates:
+            self._store_library(identity)
+        errors=[{'source_id':cid,'type':kind} for cid,kind in self._library_errors.items()]
+        self._library_errors.clear()
+        return {'library_error':errors} if errors else {}
 
     def _bind(self,project,cid):
         validate_id(cid)
@@ -286,9 +330,14 @@ class ArchiveWorker:
                 archive_id=self._reconcile_copy(job['record'],old_source)
                 self._bind(project,archive_id)
             snapshot='source-'+cid+'-'+record['sha256']+'.json'
-            atomic_json(self.root/snapshot,visible_snapshot(source))
+            saved=visible_snapshot(source)
+            created=source.get('create_time')
+            if type(created) in (int,float):
+                saved['create_time']=created
+            atomic_json(self.root/snapshot,saved)
             job={'state':'pending','record':record,'snapshot':snapshot,'stable_since':now}
             self.save(cid,job)
+            self._store_library(identity,job)
             return 'pending'
         if job['state']=='pending':
             if now-job['stable_since']<30:return 'pending'
