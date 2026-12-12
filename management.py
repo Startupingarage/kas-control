@@ -1,6 +1,9 @@
 """Management catalog writes never activate Voice; activation is explicit."""
 import copy
 import json
+from math import inf
+from pathlib import Path
+import sys
 import time
 import unicodedata
 import uuid
@@ -9,6 +12,65 @@ import webbrowser
 from backend import Controller, ControlError, validate_id
 from project_api import create_project
 from routes import ROUTER, RouteStore, normalize_phrase
+
+
+_HEALTH_STATUSES = ('ok', 'warn', 'fail')
+_HEALTH_METRICS = {
+    'voice': (),
+    'prepare_chats_v1': (),
+    'routes': ('projects',),
+    'router_status': ('age_s',),
+    'project_pool': ('target_per_project', 'loaded_empty', 'deficit'),
+    'router_process': (),
+    'init_hook': (),
+    'pending': (),
+    'dns': (),
+    'boot_id': (),
+    'uptime': ('seconds',),
+    'memory': ('kib',),
+}
+
+
+def _health_detail(name, detail):
+    if name == 'project_pool' and isinstance(detail.get('projects'), dict):
+        totals = {'loaded_empty': 0, 'deficit': 0}
+        for project in detail['projects'].values():
+            if not isinstance(project, dict):
+                raise ValueError('Invalid pool entry')
+            for metric in totals:
+                value = project.get(metric)
+                if type(value) is not int or value < 0:
+                    raise ValueError('Invalid pool count')
+                totals[metric] += value
+        detail = {'target_per_project': detail.get('target_per_project'), **totals}
+
+    return {key: value for key, value in detail.items()
+            if key in _HEALTH_METRICS[name] and type(value) in (int, float) and -inf < value < inf}
+
+
+def _parse_station_health(raw):
+    report = json.loads(raw)
+    if not isinstance(report, dict) or not isinstance(report.get('checks'), list):
+        raise ValueError('Invalid health report')
+
+    checks = []
+    names = set()
+    for row in report['checks']:
+        if not isinstance(row, dict):
+            raise ValueError('Invalid health check')
+        name, status, detail = row.get('name'), row.get('status'), row.get('detail')
+        if (not isinstance(name, str) or name not in _HEALTH_METRICS or name in names
+                or status not in _HEALTH_STATUSES or not isinstance(detail, dict)):
+            raise ValueError('Invalid health check')
+        names.add(name)
+        checks.append({'name': name, 'status': status, 'detail': _health_detail(name, detail)})
+
+    if names != _HEALTH_METRICS.keys():
+        raise ValueError('Incomplete health report')
+    overall = max((check['status'] for check in checks), key=_HEALTH_STATUSES.index)
+    if report.get('overall') != overall:
+        raise ValueError('Inconsistent health status')
+    return {'overall': overall, 'checks': checks}
 
 
 class Manager:
@@ -353,6 +415,25 @@ class Manager:
             raise ControlError('Переподключение не подтверждено. Обновите состояние; повтор автоматически не выполняется.')
         return {'reconnected':True,'previous_preserved':True}
 
+    def station_health(self):
+        failure = {'overall': 'fail', 'checks': []}
+        root = Path(getattr(sys, '_MEIPASS', Path(__file__).parent))
+        try:
+            # Universal newlines keep the script compatible with POSIX sh on Windows checkouts.
+            script = (root / 'tools' / 'station_check.sh').read_text(encoding='utf-8')
+        except (OSError, UnicodeError):
+            return {**failure, 'error': 'Не удалось загрузить скрипт проверки'}
+
+        try:
+            raw = self.station.run(script, timeout=20)
+        except (ControlError, OSError):
+            return {**failure, 'error': 'Нет связи со станцией'}
+
+        try:
+            return _parse_station_health(raw)
+        except (ValueError, RecursionError):
+            return {**failure, 'error': 'Станция вернула некорректный отчет'}
+
     def diagnostics(self):
         from diagnostics import save
         from archive_control import ArchiveControl
@@ -362,7 +443,6 @@ class Manager:
 
     def open_diagnostics_folder(self):
         import os
-        from pathlib import Path
         root=Path(os.environ['LOCALAPPDATA'])/'KasControl/Diagnostics'
         if not root.is_dir():raise ControlError('Сначала соберите диагностику.')
         os.startfile(str(root))

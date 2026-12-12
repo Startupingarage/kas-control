@@ -25,3 +25,15 @@
 @media(max-width:1080px){.project-sidebar{width:204px;padding-left:10px;padding-right:10px}.studio-topbar{padding:0 22px;gap:16px}.studio-app .project-trigger{min-width:120px;max-width:180px}.studio-tabs{gap:15px}.studio-main{padding:24px}.session-dock{padding:0 18px}.dock-actions{gap:10px}.dock-voice-label{display:none}.session-state small{max-width:150px}.archive-metrics>div{padding:0 13px}.workbench-heading{gap:18px}.workbench-heading h1{font-size:29px}.workbench-state{max-width:170px}.voice-stage{padding:22px}.stage-actions{grid-column:1/-1}.studio-brand>span>span{font-size:14px}}
 
 .archive-next-run{font-size:12px;color:#a7b6ac;margin:14px 0}.support-tools{margin-top:28px;padding-top:15px;border-top:1px solid #29392e;font-size:12px;color:#91aa99}.support-tools>summary{cursor:pointer}.support-tools p{font-size:12px;color:#a4b3a9;margin:12px 0}.diagnostic-path{overflow-wrap:anywhere}
+
+.station-health{margin:14px 0;padding-bottom:14px;border-bottom:1px solid var(--line);max-width:640px}
+.station-health .station-health-result{display:flex;flex-wrap:wrap;gap:6px 12px;color:var(--text);margin:12px 0 0}
+.station-health-list{list-style:none;margin:10px 0 0;padding:0;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
+.station-health-list li + li{border-top:1px solid var(--line)}
+.station-health-list summary{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:8px;list-style:none;padding:8px 10px;color:var(--text);cursor:pointer}
+.station-health-list summary::-webkit-details-marker{display:none}
+.station-health-list details[open] summary svg{transform:rotate(90deg)}
+.station-health-list p{margin:0;padding:0 12px 9px 32px}
+.station-health [data-status=ok]{color:#b3e39d}
+.station-health [data-status=warn]{color:#f3cc81}
+.station-health [data-status=fail]{color:#ffae9f}
