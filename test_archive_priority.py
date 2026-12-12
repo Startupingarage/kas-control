@@ -1,13 +1,193 @@
-import json,time
+import json,sys,time,unittest
 from unittest.mock import Mock,patch
 from test_archive_batch import BatchTests
 from test_ordinary_archive import OrdinaryTests
-from archive_worker import QueueMonitor,NotSubmitted
-from archive_desktop import run,prepare_with_retry
+from archive_worker import ArchiveWorker,ConversationForbidden,QueueMonitor,NotSubmitted
+from archive_desktop import ArchiveCloud,main,run,prepare_with_retry
 
 
 class PriorityTests(__import__("unittest").TestCase):
     setUp=BatchTests.setUp
+
+    def stage_sources(self,ids,staged=None):
+        from test_voice_archive import source
+        self.identities=[{**self.identity,'id':'slot-'+cid,'conversation_id':cid} for cid in ids]
+        worker=ArchiveWorker(self.root,self.cloud,Mock(),lambda:(self.identities,self.status,self.routes))
+        for item in self.identities:
+            cid=item['conversation_id']
+            self.cloud.docs[cid]={**source(),'conversation_id':cid}
+            if staged is None or cid in staged:worker.process(item,0)
+        return worker
+
+    def test_six_pending_sources_are_sent_in_one_batch_despite_seven_legacy_403s(self):
+        from test_voice_archive import destination
+        forbidden=[f'denied-{n}' for n in range(7)]
+        pending=[f'pending-{n}' for n in range(6)]
+        worker=self.stage_sources(forbidden+pending,staged=forbidden[:1]+pending)
+        worker.save(forbidden[0],{**worker.job(forbidden[0]),'state':'submitting'})
+        (self.root/'observations.json').write_text(json.dumps({
+            cid:{'state':'error','detail':'Conversation read HTTP 403','checked_at':0,'retry_at':120}
+            for cid in forbidden
+        }),encoding='utf-8')
+        clock=[10000];deadline=10360;next_read=[0];reads=[];writes=[];real_read=self.cloud.read
+
+        def read(cid,*,probe=False):
+            clock[0]=max(clock[0],next_read[0]);next_read[0]=clock[0]+65
+            reads.append(cid)
+            if cid in forbidden:raise RuntimeError('Conversation read HTTP 403')
+            return real_read(cid)
+
+        def writer(project,cid,text):
+            writes.append((clock[0],text));self.cloud.docs['archive']=destination(text);return 'archive'
+
+        with patch.object(self.cloud,'read',side_effect=read), \
+             patch('archive_desktop.Controller',return_value=self.controller), \
+             patch('archive_desktop.BrowserWriter',return_value=writer), \
+             patch('archive_profile.import_archive_login'), \
+             patch('ordinary_archive.projects',return_value={}), \
+             patch('archive_desktop.time.time',side_effect=lambda:clock[0]), \
+             patch('archive_desktop.time.monotonic',side_effect=lambda:clock[0]), \
+             patch('archive_desktop.time.sleep',side_effect=lambda n:clock.__setitem__(0,clock[0]+n)):
+            self.assertTrue(prepare_with_retry(self.root,self.controller,deadline=deadline))
+            self.assertEqual(reads,[])
+            run(Mock(),self.root,once=True,deadline=deadline)
+
+        self.assertEqual(reads[0],pending[0])
+        self.assertEqual(len(writes),1);self.assertLess(writes[0][0],deadline)
+        for cid in pending:
+            self.assertIn('"source_id": "'+cid+'"',writes[0][1])
+            self.assertIn(worker.job(cid)['state'],('copied','deleted'))
+        for cid in forbidden:
+            self.assertNotIn(cid,writes[0][1]);self.assertIn(cid,self.cloud.docs)
+        self.assertEqual(worker.job(forbidden[0])['state'],'submitting')
+        report=json.loads((self.root/'status.json').read_text(encoding='utf-8'))
+        self.assertEqual(report['forbidden_sources'],7)
+
+    def test_preflight_probes_only_two_forbidden_sources_before_finishing(self):
+        ids=['first','second','third','fourth']
+        self.stage_sources(ids,staged=())
+        monitor=QueueMonitor(self.root/'observations.json')
+        for cid in ids:monitor.update(cid,0,error=RuntimeError('Conversation read HTTP 403'))
+        monitor.report(self.identities)
+        wait=Mock(side_effect=AssertionError('forbidden is deferred to another run'))
+        with patch.object(self.cloud,'read',side_effect=RuntimeError('Conversation read HTTP 403')) as read, \
+             patch('ordinary_archive.projects',return_value={}), \
+             patch('archive_desktop.time.time',return_value=3600):
+            self.assertFalse(prepare_with_retry(self.root,self.controller,wait=wait))
+        self.assertEqual([call.args[0] for call in read.call_args_list],ids[:2])
+        self.assertEqual(QueueMonitor(monitor.path).items['first']['retry_at'],25200)
+        self.assertFalse(self.cloud.deleted)
+
+    def test_inconclusive_forbidden_probes_keep_sources_blocked_and_leave_room_for_others(self):
+        ids=['first','second','third']
+        self.stage_sources(ids,staged=())
+        monitor=QueueMonitor(self.root/'observations.json')
+        for cid in ids:monitor.update(cid,0,error=ConversationForbidden(cid))
+        monitor.report(self.identities)
+        with patch.object(self.cloud,'read',return_value=None) as read, \
+             patch('ordinary_archive.projects',return_value={}), \
+             patch('archive_desktop.time.time',return_value=3600) as now:
+            self.assertFalse(prepare_with_retry(self.root,self.controller))
+            now.return_value=3601
+            self.assertFalse(prepare_with_retry(self.root,self.controller))
+        self.assertEqual([call.args[0] for call in read.call_args_list],ids)
+        report=json.loads((self.root/'status.json').read_text(encoding='utf-8'))
+        self.assertEqual((report['blocked_sources'],report['forbidden_sources']),(3,3))
+
+    def test_submitting_reconciliation_cannot_bypass_forbidden_read_cap(self):
+        denied=['denied-a','denied-b','denied-c']
+        worker=self.stage_sources(denied+['uncertain'],staged=['uncertain'])
+        original={**worker.job('uncertain'),'state':'submitting'}
+        worker.save('uncertain',original)
+        monitor=QueueMonitor(self.root/'observations.json')
+        for cid in denied:monitor.update(cid,0,error=ConversationForbidden(cid))
+        monitor.report(self.identities)
+        cloud=ArchiveCloud(self.controller);reads=[]
+        self.controller.station.status.return_value={'phase':'idle'}
+        self.controller.cloud.chats.return_value=[{'id':cid} for cid in denied]
+
+        def request(method,path):
+            cid=path.rsplit('/',1)[1];reads.append(cid)
+            if cid in denied:return Mock(status_code=403)
+            return Mock(status_code=200,json=Mock(return_value=self.cloud.docs[cid]))
+
+        with patch.object(cloud,'request',side_effect=request), \
+             patch('archive_desktop.ArchiveCloud',return_value=cloud), \
+             patch('ordinary_archive.projects',return_value={}), \
+             patch('archive_desktop.time.time',return_value=3600):
+            self.assertFalse(prepare_with_retry(self.root,self.controller))
+
+        self.assertEqual(reads,['uncertain',*denied[:2]])
+        self.assertEqual(worker.job('uncertain'),original)
+
+    def test_forbidden_submitting_and_copied_jobs_stay_intact_across_browser_passes(self):
+        from test_voice_archive import destination
+        from voice_archive import archive_message
+        worker=self.stage_sources(['uncertain','copied','later'])
+        worker.save('uncertain',{**worker.job('uncertain'),'state':'submitting'})
+        copied={**worker.job('copied'),'state':'copied','archive_id':'archive'}
+        worker.save('copied',copied)
+        self.cloud.docs['archive']=destination(archive_message([copied['record']]))
+        original={cid:worker.job(cid) for cid in ('uncertain','copied','later')}
+        monitor=QueueMonitor(self.root/'observations.json')
+        for cid in original:
+            monitor.update(cid,0,error=ConversationForbidden('archive' if cid=='copied' else cid))
+        monitor.report(self.identities)
+        clock=[3600];writer=Mock();real_read=self.cloud.read
+
+        def read(cid,*,probe=False):
+            if cid=='uncertain':raise RuntimeError('Conversation read HTTP 403')
+            return real_read(cid)
+
+        retry={'copied':0,'checked':0,'pending':0,'retry_after':15}
+        finished={'copied':0,'checked':0,'pending':0}
+        with patch.object(self.cloud,'read',side_effect=read) as cloud_read, \
+             patch('archive_desktop.Controller',return_value=self.controller), \
+             patch('archive_desktop.BrowserWriter',return_value=writer), \
+             patch('archive_profile.import_archive_login'), \
+             patch('ordinary_archive.batch',side_effect=[retry,finished]) as ordinary, \
+             patch('archive_desktop.time.time',side_effect=lambda:clock[0]), \
+             patch('archive_desktop.time.monotonic',side_effect=lambda:clock[0]), \
+             patch('archive_desktop.time.sleep',side_effect=lambda n:clock.__setitem__(0,clock[0]+n)):
+            run(Mock(),self.root,once=True)
+
+        self.assertEqual(ordinary.call_count,2)
+        self.assertEqual([call.args[0] for call in cloud_read.call_args_list],['uncertain','archive'])
+        self.assertEqual({cid:worker.job(cid) for cid in original},original)
+        writer.assert_not_called();self.assertFalse(self.cloud.deleted)
+
+    @unittest.skipUnless(sys.platform=='win32','Windows worker lock')
+    def test_busy_main_marks_skip_without_overwriting_active_status_or_history(self):
+        import msvcrt
+        status=self.root/'status.json';history=self.root/'status-1000.json'
+        status.write_text('{"note":"running"}',encoding='utf-8')
+        history.write_text('{"completed_at":1}',encoding='utf-8')
+        with (self.root/'worker.lock').open('w+b') as lock, \
+             patch.object(sys,'argv',['archive_desktop.py','--once','--state',str(self.root)]), \
+             patch('archive_desktop.Controller') as controller:
+            lock.write(b'0');lock.flush();lock.seek(0)
+            msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+            main()
+        controller.assert_not_called()
+        self.assertEqual(status.read_text(encoding='utf-8'),'{"note":"running"}')
+        self.assertEqual(list(self.root.glob('status-*.json')),[history])
+        skip=json.loads((self.root/'last-skip.json').read_text(encoding='utf-8'))
+        self.assertEqual(skip['note'],'skipped_busy');self.assertGreater(skip['completed_at'],0)
+
+    def test_stop_during_preflight_records_completed_status_under_own_lock(self):
+        def stop(*args,**kwargs):
+            (self.root/'stop').touch()
+            return None
+
+        with patch.object(sys,'argv',['archive_desktop.py','--once','--state',str(self.root)]), \
+             patch.dict(sys.modules,{'msvcrt':Mock(LK_NBLCK=1)}), \
+             patch('archive_desktop.Controller',return_value=self.controller), \
+             patch('archive_desktop.prepare_with_retry',side_effect=stop):
+            main()
+        status=json.loads((self.root/'status.json').read_text(encoding='utf-8'))
+        self.assertEqual(status['note'],'stopped');self.assertGreater(status['completed_at'],0)
+        self.assertEqual(len(list(self.root.glob('status-*.json'))),1)
+
     def test_voice_stability_wait_cannot_be_spent_on_ordinary_scan(self):
         from test_voice_archive import destination
         clock=[100.0];events=[]

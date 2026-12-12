@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from archive_worker import ArchiveWorker, NotSubmitted, verified_archive_draft
+from archive_worker import ArchiveWorker, NotSubmitted, QueueMonitor, verified_archive_draft
 from test_voice_archive import source, destination
 
 
@@ -45,6 +45,19 @@ class ArchiveWorkerTests(unittest.TestCase):
         self.prepare_pair('other-project');self.process(31)
         self.assertEqual(self.worker.job('source-two')['state'],'pending')
         self.assertNotIn('source-two',self.writes[0])
+
+    def test_ready_forbidden_member_cannot_be_sent_from_its_saved_snapshot(self):
+        self.prepare_pair()
+        monitor=QueueMonitor(self.worker.root/'observations.json')
+        monitor.update('source-two',31,error=ValueError('Conversation read HTTP 403'))
+        monitor.report([{'conversation_id':'source-two'}])
+        self.worker=ArchiveWorker(self.worker.root,self.cloud,self.write,self.worker.closed_state)
+
+        self.assertEqual(self.process(4000),'deleted')
+        self.assertEqual(len(self.writes),1)
+        self.assertNotIn('source-two',self.writes[0])
+        self.assertEqual(self.worker.job('source-two')['state'],'pending')
+        self.assertEqual(self.cloud.deleted,['source'])
 
     def test_uncertain_batch_is_reconciled_without_resending(self):
         extra=self.prepare_pair();self.fail_after_send=True

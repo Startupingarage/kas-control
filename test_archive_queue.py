@@ -1,4 +1,4 @@
-import tempfile,unittest
+import json,tempfile,unittest
 from pathlib import Path
 from archive_worker import QueueMonitor,NotSubmitted
 
@@ -42,14 +42,47 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(q.items['uncertain']['state'],'error')
             self.assertIsNone(q.retry_delay(10,exclude={'offline'}))
 
-    def test_curl_network_failure_is_temporary_without_reclassifying_http_403(self):
+    def test_only_conversation_read_403_is_forbidden(self):
         from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError
         with tempfile.TemporaryDirectory() as d:
             q=QueueMonitor(Path(d)/'observations.json')
             q.update('offline',10,error=CurlConnectionError('network unavailable'))
             q.update('forbidden',10,error=ValueError('Conversation read HTTP 403'))
+            q.update('rename',10,error=ValueError('Archive rename HTTP 403'))
             self.assertEqual(q.items['offline']['state'],'temporary_error')
-            self.assertEqual(q.items['forbidden']['state'],'error')
+            self.assertEqual(q.items['forbidden']['state'],'forbidden')
+            self.assertEqual(q.items['rename']['state'],'error')
+
+    def test_forbidden_backoff_survives_restart_and_counts_as_blocked(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'observations.json';now=10
+            candidates=[{'conversation_id':'source'}]
+            for check,delay in enumerate((3600,21600,86400,604800,604800),1):
+                q=QueueMonitor(path)
+                q.update('source',now,error=ValueError('Conversation read HTTP 403'))
+                report=q.report(candidates)
+                self.assertEqual((report['remaining_sources'],report['blocked_sources'],report['forbidden_sources']),(1,1,1))
+                self.assertEqual(report['queue'][0]['checks']['forbidden'],check)
+                q=QueueMonitor(path)
+                self.assertFalse(q.ready('source',now+delay-1));self.assertTrue(q.ready('source',now+delay))
+                self.assertIsNone(q.retry_delay(now))
+                now+=delay
+
+    def test_legacy_read_403_keeps_its_last_check_time_and_moves_behind_healthy_jobs(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'observations.json'
+            path.write_text(json.dumps({
+                'legacy':{'state':'error','detail':'Conversation read HTTP 403','checked_at':100,'retry_at':220},
+                'error':{'state':'error','detail':'Other failure','checked_at':100,'retry_at':220},
+            }),encoding='utf-8')
+            q=QueueMonitor(path)
+            self.assertEqual(q.items['legacy']['state'],'forbidden')
+            self.assertFalse(q.ready('legacy',3699));self.assertTrue(q.ready('legacy',3700))
+            jobs=[('legacy','submitting'),('error','pending'),('new',None),
+                  ('delete','deleting'),('copy','copied'),('send','pending')]
+            ordered=sorted(jobs,key=lambda item:q.priority(*item))
+            self.assertEqual([cid for cid,_ in ordered],['delete','copy','send','new','error','legacy'])
+
     def test_rate_limit_does_not_turn_a_known_empty_chat_into_pending_copy(self):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/'observations.json';q=QueueMonitor(path)
