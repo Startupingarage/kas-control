@@ -133,6 +133,7 @@ class Bridge:
     def remove_project_command(self,project):return self._invoke('remove_project_command',project)
     def open_project(self,project):return self._invoke('open_project',project)
     def reconnect_project(self,project):return self._invoke('reconnect_project',project)
+    def station_health(self):return self._invoke('station_health')
     def diagnostics(self):return self._invoke('diagnostics')
     def open_diagnostics_folder(self):return self._invoke('open_diagnostics_folder')
 

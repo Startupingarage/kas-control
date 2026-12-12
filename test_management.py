@@ -1,9 +1,13 @@
 import copy
 import json
+from pathlib import Path
+from subprocess import CompletedProcess, TimeoutExpired
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from backend import ControlError
+from backend import ControlError, Station
 from management import Manager
 
 P = 'g-p-project'
@@ -229,6 +233,98 @@ class ManagementTests(unittest.TestCase):
         with self.assertRaises(ControlError): self.manager.connect_chat(P, 'local:' + LID)
         self.station.run.assert_not_called()
         self.store.write.assert_not_called()
+
+
+class StationHealthTests(unittest.TestCase):
+    def setUp(self):
+        self.manager = Manager(Mock(station=Station()), Mock())
+
+    def test_station_health_parses_and_sends_one_lf_script_from_bundle(self):
+        boot = 'e62a7955-9628-4e31-b451-ae698751f630'
+        details = {
+            'voice': {'phase': 'idle', 'agent_connected': True},
+            'prepare_chats_v1': {'supported': True},
+            'routes': {'project_sessions': True, 'projects': 2},
+            'router_status': {'ready': True, 'age_s': 3},
+            'project_pool': {'target_per_project': 8, 'projects': {
+                P: {'loaded_empty': 0, 'deficit': 8},
+                'g-p-second': {'loaded_empty': 9, 'deficit': 0},
+            }},
+            'router_process': {'pid': 4242},
+            'init_hook': {'present': True},
+            'pending': {'present': False},
+            'dns': {'present': False},
+            'boot_id': {'id': boot},
+            'uptime': {'seconds': 124.5},
+            'memory': {'kib': 65536, 'source': 'MemAvailable'},
+        }
+        checks = [{'name': name, 'status': 'warn' if name == 'project_pool' else 'ok', 'detail': detail}
+                  for name, detail in details.items()]
+        raw = json.dumps({'overall': 'warn', 'checks': checks}).encode() + b'\n'
+        script = b'#!/bin/sh\n# fake station check\n'
+        with TemporaryDirectory() as bundle:
+            tools = Path(bundle) / 'tools'
+            tools.mkdir()
+            (tools / 'station_check.sh').write_bytes(script.replace(b'\n', b'\r\n'))
+            with patch('management.sys._MEIPASS', bundle, create=True), patch(
+                    'backend.subprocess.run', return_value=CompletedProcess('ssh', 0, raw, b'')) as ssh:
+                report = self.manager.station_health()
+
+        ssh.assert_called_once()
+        self.assertEqual(ssh.call_args.args[0][-2:], ['sh', '-s'])
+        self.assertEqual(ssh.call_args.kwargs['input'], script)
+        self.assertEqual(ssh.call_args.kwargs['timeout'], 20)
+        self.assertEqual(report['overall'], 'warn')
+        self.assertEqual([row['name'] for row in report['checks']], list(details))
+        by_name = {row['name']: row['detail'] for row in report['checks']}
+        self.assertEqual(by_name['project_pool'], {'target_per_project': 8, 'loaded_empty': 9, 'deficit': 8})
+        self.assertEqual(by_name['uptime'], {'seconds': 124.5})
+        self.assertEqual(by_name['boot_id'], {})
+        serialized = json.dumps(report)
+        for private in (P, 'g-p-second', boot):
+            self.assertNotIn(private, serialized)
+
+    def test_station_health_rejects_bad_json_and_incomplete_reports(self):
+        for raw in (b'SECRET malformed output', b'\xff', b'{"overall":"ok","checks":[]}'):
+            with self.subTest(raw=raw), patch(
+                    'backend.subprocess.run', return_value=CompletedProcess('ssh', 0, raw, b'')) as ssh:
+                self.assertEqual(self.manager.station_health(), {
+                    'overall': 'fail', 'checks': [], 'error': 'Станция вернула некорректный отчет',
+                })
+                ssh.assert_called_once()
+
+    def test_station_health_timeout_does_not_retry(self):
+        with patch('backend.subprocess.run', side_effect=TimeoutExpired('private station', 20)) as ssh:
+            self.assertEqual(self.manager.station_health(), {
+                'overall': 'fail', 'checks': [], 'error': 'Нет связи со станцией',
+            })
+            ssh.assert_called_once()
+
+    def test_station_health_hides_ssh_error_details(self):
+        result = CompletedProcess('ssh', 255, b'', b'ssh: private station unavailable')
+        with patch('backend.subprocess.run', return_value=result) as ssh:
+            self.assertEqual(self.manager.station_health(), {
+                'overall': 'fail', 'checks': [], 'error': 'Нет связи со станцией',
+            })
+            ssh.assert_called_once()
+
+    def test_station_health_reuses_bridge_guard(self):
+        from desktop import Bridge
+
+        manager = Mock()
+        manager.station_health.return_value = {'overall': 'ok', 'checks': []}
+        local = 'http://127.0.0.1:5181/'
+        with TemporaryDirectory() as local_app_data, patch.dict('os.environ', {'LOCALAPPDATA': local_app_data}):
+            bridge = Bridge(manager)
+        bridge._window = SimpleNamespace(_server=SimpleNamespace(address=local), get_current_url=Mock())
+        bridge._window.get_current_url.return_value = 'https://other.example/'
+        self.assertFalse(bridge.station_health()['ok'])
+        manager.station_health.assert_not_called()
+        bridge._window.get_current_url.return_value = local
+        with bridge._lock:
+            self.assertFalse(bridge.station_health()['ok'])
+        self.assertEqual(bridge.station_health(), {'ok': True, 'data': manager.station_health.return_value})
+        manager.station_health.assert_called_once_with()
 
 
 if __name__ == '__main__': unittest.main()
