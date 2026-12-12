@@ -78,10 +78,25 @@ class QueueTests(unittest.TestCase):
             q=QueueMonitor(path)
             self.assertEqual(q.items['legacy']['state'],'forbidden')
             self.assertFalse(q.ready('legacy',3699));self.assertTrue(q.ready('legacy',3700))
+            self.assertTrue(q.forbidden_probe_ready('legacy',100))
+            self.assertFalse(q.items['legacy'].get('checks',{}).get('forbidden'))
             jobs=[('legacy','submitting'),('error','pending'),('new',None),
                   ('delete','deleting'),('copy','copied'),('send','pending')]
             ordered=sorted(jobs,key=lambda item:q.priority(*item))
             self.assertEqual([cid for cid,_ in ordered],['delete','copy','send','new','error','legacy'])
+
+    def test_legacy_forbidden_ignores_old_pause_once_even_if_probe_is_inconclusive(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'observations.json';candidates=[{'conversation_id':'source'}]
+            path.write_text(json.dumps({'source':{'state':'forbidden','checks':{'forbidden':4},'retry_at':604900}}))
+            q=QueueMonitor(path)
+            self.assertTrue(q.forbidden_probe_ready('source',100))
+            self.assertFalse(q.runnable('source',100))
+            q.defer_forbidden('source',100);q.report(candidates)
+            q=QueueMonitor(path)
+            self.assertFalse(q.forbidden_probe_ready('source',101))
+            self.assertTrue(q.forbidden_probe_ready('source',604900))
+            self.assertEqual(q.items['source']['checks']['forbidden'],4)
 
     def test_rate_limit_does_not_turn_a_known_empty_chat_into_pending_copy(self):
         with tempfile.TemporaryDirectory() as d:

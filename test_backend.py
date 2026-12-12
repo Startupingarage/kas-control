@@ -1,10 +1,21 @@
 import copy
+import json
+import socket
+import threading
 import unittest
-from backend import ControlError, make_settings, parse_projects, validate_id, Controller,Cloud
+from unittest.mock import Mock, patch
+
+from curl_cffi import CurlOpt, requests
+from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError
+
+from backend import ChatGPTConnectionError, ControlError, make_settings, parse_projects, validate_id, Controller,Cloud
 
 PROJECT = 'g-p-1234567890abcdef'
 CID = '11111111-1111-4111-8111-111111111111'
 OTHER = '22222222-2222-4222-8222-222222222222'
+
+def ipv4_records(*addresses):
+    return [(socket.AF_INET,socket.SOCK_STREAM,socket.IPPROTO_TCP,'',(address,443)) for address in addresses]
 
 def settings():
     return {'version':1,'voice':'orbit','selected':'local-old','previous':'',
@@ -157,10 +168,72 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaises(ControlError):controller.connect(PROJECT,CID)
         self.assertEqual(station.actions,[])
 
+class ChatGPTTransportTests(unittest.TestCase):
+    def setUp(self):
+        self.station=Mock()
+        self.station.run.return_value=json.dumps({'access_token':'fixture','cookies':{'fixture':'value'}})
+        self.cloud=Cloud(self.station)
+
+    def test_chatgpt_tls_and_resolve_options(self):
+        records=ipv4_records('192.0.2.1','192.0.2.1','192.0.2.2')
+        records.append((socket.AF_INET6,socket.SOCK_STREAM,socket.IPPROTO_TCP,'',('2001:db8::1',443,0,0)))
+        with patch('backend.socket.getaddrinfo',return_value=records) as resolve:
+            session=self.cloud.transport()
+            self.assertIs(self.cloud.transport(),session)
+        resolve.assert_called_once_with('chatgpt.com',443,socket.AF_INET,socket.SOCK_STREAM)
+        self.assertEqual(session.impersonate,'chrome')
+        self.assertIs(session.verify,True)
+        self.assertEqual(session.curl_options,{
+            CurlOpt.RESOLVE:['chatgpt.com:443:192.0.2.1,192.0.2.2'],CurlOpt.ECH:'false',
+        })
+        self.assertEqual(session.headers['Authorization'],'Bearer fixture')
+        self.assertEqual(session.cookies.get('fixture'),'value')
+
+    def test_failed_mutation_invalidates_address_without_retrying_the_mutation(self):
+        response=Mock(status_code=200,json=Mock(return_value={'items':[]}))
+        with patch('backend.socket.getaddrinfo',side_effect=[ipv4_records('192.0.2.1'),ipv4_records('192.0.2.2')]) as resolve, \
+             patch.object(requests.Session,'request',autospec=True,side_effect=[CurlConnectionError('private detail'),response]) as send, \
+             patch('chat_requests.require_cloud_ready'):
+            original=self.cloud.transport()
+            with self.assertRaisesRegex(ChatGPTConnectionError,'Проверьте интернет и VPN'):
+                original.post('https://chatgpt.com/backend-api/projects')
+            self.assertIsNone(self.cloud.http)
+            self.assertEqual(send.call_count,1)
+            self.assertEqual(self.cloud.projects(),[])
+            refreshed=self.cloud.http
+            self.cloud.invalidate_transport(original)
+            self.assertIs(self.cloud.http,refreshed)
+        self.assertIsNot(refreshed,original)
+        self.assertEqual(resolve.call_count,2)
+        self.assertEqual(refreshed.curl_options[CurlOpt.RESOLVE],['chatgpt.com:443:192.0.2.2'])
+
+    def test_system_dns_error_or_no_ipv4_does_not_fall_back_to_curl(self):
+        for result in (socket.gaierror('private detail'),[]):
+            with self.subTest(result=result), \
+                 patch('backend.socket.getaddrinfo',side_effect=[result]), \
+                 patch.object(requests.Session,'__init__') as session, \
+                 patch('chat_requests.require_cloud_ready'):
+                with self.assertRaisesRegex(ChatGPTConnectionError,'Системный DNS'):
+                    self.cloud.projects()
+                session.assert_not_called()
+                self.assertIsNone(self.cloud.http)
+
+    def test_unresponsive_system_resolver_has_a_deadline(self):
+        release=threading.Event();finished=threading.Event()
+        def resolve(*args):
+            release.wait(2);finished.set()
+            return ipv4_records('192.0.2.1')
+        with patch('backend.socket.getaddrinfo',side_effect=resolve),patch('backend.CHATGPT_DNS_TIMEOUT',0):
+            try:
+                with self.assertRaisesRegex(ChatGPTConnectionError,'Системный DNS'):
+                    self.cloud.transport()
+                self.assertIsNone(self.cloud.http)
+            finally:
+                release.set();self.assertTrue(finished.wait(2))
+
+
 class CloudConcurrencyTests(unittest.TestCase):
     def test_transport_is_published_only_after_authentication_is_complete(self):
-        import threading,json
-        from unittest.mock import Mock,patch
         station=Mock();station.run.return_value=json.dumps({'access_token':'fake','cookies':{}}).encode()
         cloud=Cloud(station);transport=Mock();entered=threading.Event();release=threading.Event();errors=[]
         def headers(_):
@@ -170,14 +243,13 @@ class CloudConcurrencyTests(unittest.TestCase):
         def request():
             try:cloud.request('/test')
             except Exception as e:errors.append(e)
-        with patch('curl_cffi.requests.Session',return_value=transport) as factory,patch('chat_requests.require_cloud_ready'):
+        with patch('backend.ChatGPTSession',return_value=transport) as factory,patch('chat_requests.require_cloud_ready'):
             first=threading.Thread(target=request);first.start();self.assertTrue(entered.wait(2))
             self.assertIsNone(cloud.http)
             second=threading.Thread(target=request);second.start();release.set();first.join(4);second.join(4)
             self.assertFalse(errors);factory.assert_called_once();self.assertEqual(transport.get.call_count,2)
 
     def test_cooldown_created_during_pacing_is_not_hidden_or_sent(self):
-        from unittest.mock import Mock,patch
         cloud=Cloud(None);cloud.http=Mock()
         with patch('chat_requests.require_cloud_ready',side_effect=[None,ControlError('pause')]),patch('chat_requests.pace_chat_read'):
             with self.assertRaisesRegex(ControlError,'pause'):cloud.request('/conversation/test')

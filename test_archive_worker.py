@@ -9,6 +9,7 @@ from test_voice_archive import source, destination
 
 class Cloud:
     def __init__(self): self.docs={'source':source()};self.deleted=[]
+    def check_access(self): pass
     def read(self,cid): return copy.deepcopy(self.docs.get(cid))
     def chats(self,project): return [cid for cid,d in self.docs.items() if d['gizmo_id']==project]
     def rename(self,cid,title): self.docs[cid]['title']=title

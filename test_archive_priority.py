@@ -1,6 +1,10 @@
 import json,sys,time,unittest
 from unittest.mock import Mock,patch
+from curl_cffi import requests
+
+from backend import CHATGPT_API,PROJECT_SIDEBAR,Cloud
 from test_archive_batch import BatchTests
+from test_backend import ipv4_records
 from test_ordinary_archive import OrdinaryTests
 from archive_worker import ArchiveWorker,ConversationForbidden,QueueMonitor,NotSubmitted
 from archive_desktop import ArchiveCloud,main,run,prepare_with_retry
@@ -19,7 +23,7 @@ class PriorityTests(__import__("unittest").TestCase):
             if staged is None or cid in staged:worker.process(item,0)
         return worker
 
-    def test_six_pending_sources_are_sent_in_one_batch_despite_seven_legacy_403s(self):
+    def test_vpn_on_six_pending_sources_are_sent_despite_seven_legacy_403s(self):
         from test_voice_archive import destination
         forbidden=[f'denied-{n}' for n in range(7)]
         pending=[f'pending-{n}' for n in range(6)]
@@ -29,29 +33,51 @@ class PriorityTests(__import__("unittest").TestCase):
             cid:{'state':'error','detail':'Conversation read HTTP 403','checked_at':0,'retry_at':120}
             for cid in forbidden
         }),encoding='utf-8')
-        clock=[10000];deadline=10360;next_read=[0];reads=[];writes=[];real_read=self.cloud.read
+        clock=[10000];deadline=10360;next_read=[0];reads=[];writes=[];access=[]
+        self.controller.station.status.return_value=self.status
+        self.controller.station.run.return_value=json.dumps({'access_token':'fixture'})
+        self.controller.cloud=Cloud(self.controller.station)
+        archive_cloud=ArchiveCloud(self.controller)
 
-        def read(cid,*,probe=False):
+        def pace():
             clock[0]=max(clock[0],next_read[0]);next_read[0]=clock[0]+65
-            reads.append(cid)
-            if cid in forbidden:raise RuntimeError('Conversation read HTTP 403')
-            return real_read(cid)
+
+        def request(session,method,url,**kwargs):
+            path=url.removeprefix(CHATGPT_API)
+            if path==PROJECT_SIDEBAR:
+                self.assertEqual((method,kwargs['params']['limit']),('GET',1));access.append(path)
+                return Mock(status_code=200)
+            if path=='/gizmos/project/conversations' and method=='GET':
+                return Mock(status_code=200,json=Mock(return_value={'items':[
+                    {'id':cid,'gizmo_id':'project'} for cid in self.cloud.docs]}))
+            cid=path.rsplit('/',1)[1]
+            if path.startswith('/conversation/id/') and method=='DELETE':
+                self.cloud.delete(cid);return Mock(status_code=204)
+            self.assertEqual(method,'GET');reads.append(cid)
+            if cid in forbidden:return Mock(status_code=403)
+            doc=self.cloud.read(cid)
+            return Mock(status_code=200 if doc else 404,json=Mock(return_value=doc))
 
         def writer(project,cid,text):
-            writes.append((clock[0],text));self.cloud.docs['archive']=destination(text);return 'archive'
+            writes.append((clock[0],text))
+            self.cloud.docs['archive']={**destination(text),'title':'Резервный голосовой чат'}
+            return 'archive'
 
-        with patch.object(self.cloud,'read',side_effect=read), \
-             patch('archive_desktop.Controller',return_value=self.controller), \
+        with patch('backend.socket.getaddrinfo',return_value=ipv4_records('192.0.2.1')), \
+             patch.object(requests.Session,'request',autospec=True,side_effect=request), \
+             patch('archive_desktop.pace_chat_read',side_effect=pace), \
+             patch('archive_desktop.require_cloud_ready'),patch('chat_requests.require_cloud_ready'), \
              patch('archive_desktop.BrowserWriter',return_value=writer), \
              patch('archive_profile.import_archive_login'), \
              patch('ordinary_archive.projects',return_value={}), \
              patch('archive_desktop.time.time',side_effect=lambda:clock[0]), \
              patch('archive_desktop.time.monotonic',side_effect=lambda:clock[0]), \
              patch('archive_desktop.time.sleep',side_effect=lambda n:clock.__setitem__(0,clock[0]+n)):
-            self.assertTrue(prepare_with_retry(self.root,self.controller,deadline=deadline))
+            self.assertTrue(prepare_with_retry(self.root,self.controller,deadline=deadline,cloud=archive_cloud))
             self.assertEqual(reads,[])
-            run(Mock(),self.root,once=True,deadline=deadline)
+            run(Mock(),self.root,once=True,deadline=deadline,cloud=archive_cloud)
 
+        self.assertEqual(access,[PROJECT_SIDEBAR])
         self.assertEqual(reads[0],pending[0])
         self.assertEqual(len(writes),1);self.assertLess(writes[0][0],deadline)
         for cid in pending:
@@ -94,6 +120,24 @@ class PriorityTests(__import__("unittest").TestCase):
         report=json.loads((self.root/'status.json').read_text(encoding='utf-8'))
         self.assertEqual((report['blocked_sources'],report['forbidden_sources']),(3,3))
 
+    def test_successful_access_allows_two_legacy_probes_during_the_old_backoff(self):
+        ids=['first','second','third']
+        self.stage_sources(ids,staged=())
+        monitor=QueueMonitor(self.root/'observations.json')
+        monitor.items={cid:{'state':'forbidden','checks':{'forbidden':4},'retry_at':604900} for cid in ids}
+        monitor.report(self.identities)
+        with patch.object(self.cloud,'check_access') as access, \
+             patch.object(self.cloud,'read',side_effect=[self.cloud.docs['first'],ConversationForbidden('second')]) as read, \
+             patch('ordinary_archive.projects',return_value={}),patch('archive_desktop.time.time',return_value=100):
+            self.assertFalse(prepare_with_retry(self.root,self.controller))
+        self.assertTrue(access.called)
+        self.assertEqual([call.args[0] for call in read.call_args_list],ids[:2])
+        monitor=QueueMonitor(monitor.path)
+        self.assertEqual(monitor.items['first']['state'],'waiting')
+        self.assertEqual(monitor.items['second']['checks']['forbidden'],5)
+        self.assertFalse(monitor.forbidden_probe_ready('second',101))
+        self.assertTrue(monitor.forbidden_probe_ready('third',101))
+
     def test_submitting_reconciliation_cannot_bypass_forbidden_read_cap(self):
         denied=['denied-a','denied-b','denied-c']
         worker=self.stage_sources(denied+['uncertain'],staged=['uncertain'])
@@ -106,7 +150,8 @@ class PriorityTests(__import__("unittest").TestCase):
         self.controller.station.status.return_value={'phase':'idle'}
         self.controller.cloud.chats.return_value=[{'id':cid} for cid in denied]
 
-        def request(method,path):
+        def request(method,path,**kwargs):
+            if path==PROJECT_SIDEBAR:return Mock(status_code=200)
             cid=path.rsplit('/',1)[1];reads.append(cid)
             if cid in denied:return Mock(status_code=403)
             return Mock(status_code=200,json=Mock(return_value=self.cloud.docs[cid]))

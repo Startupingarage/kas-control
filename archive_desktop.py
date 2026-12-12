@@ -7,14 +7,14 @@ import re
 import threading
 import time
 
-from backend import B, Controller, ControlError, validate_id
+from backend import (B, CHATGPT_API, CHATGPT_CONNECTION_ERRORS, PROJECT_SIDEBAR,
+                     PROJECT_SIDEBAR_PARAMS, ChatGPTAccessError, Controller, ControlError, validate_id)
 from browser_login import identity
-from archive_worker import (ArchiveWorker, ConversationForbidden, NotSubmitted, QueueMonitor,
-                            atomic_json, forbidden_read, recoverable_archive_draft)
+from archive_worker import (ArchiveRunError, ArchiveWorker, ConversationForbidden, NotSubmitted, QueueMonitor,
+                            atomic_json, forbidden_read, raise_run_error, recoverable_archive_draft)
 from ordinary_archive import rate_limit_delay
 from chat_requests import pace_chat_read,defer_chat_reads,record_rate_limit,require_cloud_ready
 
-BASE='https://chatgpt.com/backend-api'
 # Single-line JSON payloads can acquire visual line breaks around styled links.
 EDITOR_TEXT="(e=>e?.children.length===1&&e.firstElementChild.tagName==='P'&&!e.querySelector('br,div,p p')?e.textContent:e?.innerText)"
 
@@ -58,28 +58,66 @@ def deadline_status(root,report,monitor):
 
 
 class ArchiveCloud:
-    def __init__(self,controller):self.controller=controller;self.chat_versions={};self.titles={};self.monitor=None
+    def __init__(self,controller):
+        self.controller=controller;self.chat_versions={};self.titles={};self.monitor=None
+        self.start_pass()
+
+    def start_pass(self):
+        self._access_checked=False
+        self._access_rechecked=False
+        self._read_answered=False
+        self._first_failed_read=None
+
     def require_idle(self):
         if self.controller.station.status().get('phase')!='idle':
             raise ControlError('Voice is active or its state is not confirmed')
+
     def request(self,method,path,**kwargs):
         self.require_idle()
         require_cloud_ready()
         cloud=self.controller.cloud
-        if cloud.http is None:cloud.transport()
+        transport=cloud.http if cloud.http is not None else cloud.transport()
         if method=='get' and path.startswith('/conversation/'):pace_chat_read()
         require_cloud_ready()
         self.require_idle()  # A conversation may start while a rate-limit pause is running.
-        response=getattr(cloud.http,method)(BASE+path,timeout=30,allow_redirects=False,**kwargs)
+        response=getattr(transport,method)(CHATGPT_API+path,timeout=30,allow_redirects=False,**kwargs)
         if response.status_code==429:
             defer_chat_reads(response.headers.get('Retry-After'));record_rate_limit(response.headers.get('Retry-After'))
-        if response.status_code in (401,403):cloud.http=None
+        if response.status_code in (401,403):cloud.invalidate_transport(transport)
+        if response.status_code==403 and path!=PROJECT_SIDEBAR:self.check_access(after_forbidden=True)
         return response
+
+    def check_access(self,*,after_forbidden=False):
+        if self._access_checked and (not after_forbidden or self._access_rechecked):return
+        try:
+            response=self.request('get',PROJECT_SIDEBAR,params={**PROJECT_SIDEBAR_PARAMS,'limit':1})
+        except CHATGPT_CONNECTION_ERRORS as error:
+            raise ArchiveRunError('connection_failed',str(error)) from error
+        if response.status_code==403:
+            raise ArchiveRunError('access_denied','ChatGPT не пускает этот ПК. Проверьте VPN')
+        if response.status_code==429:
+            raise ControlError('ChatGPT access check HTTP 429')
+        if response.status_code!=200:
+            raise ArchiveRunError('error','Не удалось проверить доступ к ChatGPT (HTTP '+str(response.status_code)+').')
+        self._access_checked=True
+        if after_forbidden:self._access_rechecked=True
+
     def read(self,cid,*,probe=False):
         cid=validate_id(cid)
-        if not probe and self.monitor is not None and self.monitor.forbidden_target(cid):
-            raise ConversationForbidden(cid)
-        response=self.request('get','/conversation/'+cid)
+        if self.monitor is not None:
+            self.check_access()
+            if not probe and self.monitor.forbidden_target(cid):raise ConversationForbidden(cid)
+        try:
+            response=self.request('get','/conversation/'+cid)
+        except CHATGPT_CONNECTION_ERRORS as error:
+            if not self._read_answered:
+                # Different jobs can start by reading the same reserved archive.
+                source=(self.monitor.processing_source if self.monitor is not None else None) or cid
+                if self._first_failed_read is not None and self._first_failed_read!=source:
+                    raise ArchiveRunError('connection_failed',str(error)) from error
+                self._first_failed_read=source
+            raise
+        self._read_answered=True
         if response.status_code==404:return None
         if response.status_code==403:raise ConversationForbidden(cid)
         if response.status_code!=200:raise ControlError('Conversation read HTTP '+str(response.status_code))
@@ -88,8 +126,12 @@ class ArchiveCloud:
         self.titles[cid]=result.get('title')
         return result
     def chats(self,project):
+        if self.monitor is not None:self.check_access()
         self.require_idle()
-        rows=self.controller.cloud.chats(project)
+        try:rows=self.controller.cloud.chats(project)
+        except ChatGPTAccessError as error:
+            if error.status_code==403:self.check_access(after_forbidden=True)
+            raise
         self.chat_versions.update({(project,c['id']):c.get('updated') for c in rows})
         return [c['id'] for c in rows]
     def rename(self,cid,title):
@@ -193,7 +235,7 @@ class BrowserWriter:
         except Exception as error:
             if not may_have_sent:
                 detail=str(error)[:150] if isinstance(error,ControlError) else type(error).__name__
-                raise NotSubmitted(detail+': web client preparation failed') from (error if isinstance(error,ConversationForbidden) else None)
+                raise NotSubmitted(detail+': web client preparation failed') from (error if isinstance(error,(ConversationForbidden,ArchiveRunError)) else None)
             raise
         finally:
             # Release model streaming and DOM memory; the persistent login is retained.
@@ -217,16 +259,24 @@ def probe_forbidden(root,cloud,monitor,deadline):
     # Probe the conversation that denied access. Resume the job in a later batch.
     due=sorted(monitor.items.items(),key=lambda entry:entry[1].get('retry_at',0))
     for cid,item in due:
-        if not monitor.forbidden(cid) or not monitor.ready(cid,time.time()):continue
+        if not monitor.forbidden_probe_ready(cid,time.time()):continue
         if (len(monitor.forbidden_probes)>=FORBIDDEN_PROBES_PER_BATCH or (root/'stop').exists()
                 or (deadline is not None and time.monotonic()>=deadline) or rate_limit_delay(root,monitor)):
             break
+        try:cloud.check_access()
+        except ArchiveRunError:raise
+        except ControlError:
+            if rate_limit_delay(root,monitor):break
+            raise
         monitor.forbidden_probes.add(cid)
+        monitor.processing_source=cid
         try:
             readable=cloud.read(item.get('forbidden_id',cid),probe=True)
         except Exception as error:
+            raise_run_error(error)
             if not forbidden_read(str(error)):
                 monitor.defer_forbidden(cid,time.time())
+                if isinstance(error,CHATGPT_CONNECTION_ERRORS):continue
                 break
             monitor.update(cid,time.time(),error=error)
         else:
@@ -234,9 +284,9 @@ def probe_forbidden(root,cloud,monitor,deadline):
             else:monitor.update(cid,time.time(),state='waiting')
 
 
-def prepare_batch(root,controller,deadline=None):
+def prepare_batch(root,controller,deadline=None,*,cloud=None):
     """Read-only discovery and existing-copy recovery do not need a browser."""
-    cloud=ArchiveCloud(controller)
+    if cloud is None:cloud=ArchiveCloud(controller)
     def need_browser(*args):raise BrowserRequired('Browser required for archive submission')
     worker=ArchiveWorker(root,cloud,need_browser,lambda:read_closed_state(controller,root))
     monitor=cloud.monitor=worker.monitor
@@ -252,50 +302,67 @@ def prepare_batch(root,controller,deadline=None):
         monitor.ready(cid,time.time()) and monitor.priority(cid,'pending')==0 and worker.job(cid).get('state')=='pending'
         for cid in (item['conversation_id'] for item in candidates)
     )
-    if idle and not needs_browser:
-        for item in candidates:
-            cid=item['conversation_id']
-            if deadline is not None and time.monotonic()>=deadline:break
-            if rate_limit_delay(root,monitor):break
-            if not monitor.runnable(cid,time.time()):continue
-            if needs_browser and monitor.items.get(cid,{}).get('state')=='error':break
-            if worker.job(cid).get('state')=='pending':
-                needs_browser=True;continue
-            report['processing_source']=cid;progress_status(root,report)
-            try:
-                state=worker.process(item,time.time());monitor.update(cid,time.time(),state=state)
-                if state=='deleted':report['voice_copied']+=1
-            except BrowserRequired:
-                needs_browser=True;break
-            except Exception as error:monitor.update(cid,time.time(),error=error)
-            if worker.job(cid).get('state')=='pending':
-                needs_browser=True
     ordinary={}
-    voice_retry=any(v.get('state') in ('voice_busy','temporary_error') for v in monitor.items.values())
-    if not needs_browser and not voice_retry:
-        from ordinary_archive import batch
-        try:ordinary=batch(worker,identities,status,root,deadline=deadline,
-                           progress=lambda value:progress_status(root,report,value),monitor=monitor)
-        except BrowserRequired:needs_browser=True
-    elif voice_retry and not needs_browser:
-        ordinary={'deferred':'voice_queue','retry_after':monitor.retry_delay(time.time()),'copied':0,'checked':0}
-    if idle and not (needs_browser or voice_retry or ordinary.get('pending') or ordinary.get('retry_after')):
-        probe_forbidden(root,cloud,monitor,deadline)
-        if monitor.forbidden_probes:report['forbidden_reads']=len(monitor.forbidden_probes)
+    failure_note=None
+    try:
+        if idle and not needs_browser:
+            for item in candidates:
+                cid=item['conversation_id']
+                if deadline is not None and time.monotonic()>=deadline:break
+                if rate_limit_delay(root,monitor):break
+                if not monitor.runnable(cid,time.time()):continue
+                if needs_browser and monitor.items.get(cid,{}).get('state')=='error':break
+                if worker.job(cid).get('state')=='pending':
+                    needs_browser=True;continue
+                report['processing_source']=cid;progress_status(root,report)
+                try:
+                    state=worker.process(item,time.time());monitor.update(cid,time.time(),state=state)
+                    if state=='deleted':report['voice_copied']+=1
+                except BrowserRequired:
+                    needs_browser=True;break
+                except Exception as error:
+                    raise_run_error(error)
+                    monitor.update(cid,time.time(),error=error)
+                if worker.job(cid).get('state')=='pending':
+                    needs_browser=True
+        voice_retry=any(v.get('state') in ('voice_busy','temporary_error') for v in monitor.items.values())
+        if not needs_browser and not voice_retry:
+            from ordinary_archive import batch
+            try:ordinary=batch(worker,identities,status,root,deadline=deadline,
+                               progress=lambda value:progress_status(root,report,value),monitor=monitor)
+            except BrowserRequired:needs_browser=True
+        elif voice_retry and not needs_browser:
+            ordinary={'deferred':'voice_queue','retry_after':monitor.retry_delay(time.time()),'copied':0,'checked':0}
+        if idle and not (needs_browser or voice_retry or ordinary.get('pending') or ordinary.get('retry_after')):
+            probe_forbidden(root,cloud,monitor,deadline)
+        if (needs_browser and not rate_limit_delay(root,monitor) and not (root/'stop').exists()
+                and (deadline is None or time.monotonic()<deadline)):
+            cloud.check_access()
+    except ArchiveRunError as error:
+        report['error']={'type':type(error).__name__,'message':str(error)[:200]}
+        failure_note=error.note
+        needs_browser=False
+    except ControlError as error:
+        if 'Voice is active or its state is not confirmed' in str(error):
+            status['phase']='active';report['voice_phase']='active'
+        elif not rate_limit_delay(root,monitor):raise
+        needs_browser=False
+    if monitor.forbidden_probes:report['forbidden_reads']=len(monitor.forbidden_probes)
     report.update(completed_at=time.time(),**monitor.report(candidates))
     if ordinary:report['ordinary']=ordinary
-    report['note']='browser_needed' if needs_browser else final_note(root,report,monitor,status)
+    report['note']=failure_note or ('browser_needed' if needs_browser else final_note(root,report,monitor,status))
     report.pop('processing_source',None)
     write_status(root,report)
-    return (needs_browser or bool(ordinary.get('pending'))) and not rate_limit_delay(root,monitor)
+    return not failure_note and (needs_browser or bool(ordinary.get('pending'))) and not rate_limit_delay(root,monitor)
 
 
-def prepare_with_retry(root,controller,limit=360,wait=time.sleep,deadline=None):
+def prepare_with_retry(root,controller,limit=360,wait=time.sleep,deadline=None,*,cloud=None):
     if deadline is None:deadline=time.monotonic()+limit
+    if cloud is None:cloud=ArchiveCloud(controller)
     totals={'copied':0,'checked':0}
     voice_copied=0
     while not (root/'stop').exists():
-        needs_browser=prepare_batch(root,controller,deadline=deadline)
+        needs_browser=prepare_batch(root,controller,deadline=deadline,cloud=cloud)
         report=json.loads((root/'status.json').read_text(encoding='utf-8'))
         voice_copied+=report.get('voice_copied',0);report['voice_copied']=voice_copied
         ordinary=report.get('ordinary',{})
@@ -306,7 +373,7 @@ def prepare_with_retry(root,controller,limit=360,wait=time.sleep,deadline=None):
             if time.monotonic()>=deadline:
                 deadline_status(root,report,QueueMonitor(root/'observations.json'));return False
             return True
-        if report.get('forbidden_reads'):return False
+        if report.get('error') or report.get('forbidden_reads'):return False
         if not report.get('remaining_sources') and not ordinary.get('retry_after'):return False
         monitor=QueueMonitor(root/'observations.json')
         delay=rate_limit_delay(root,monitor) or (15 if report.get('note')=='voice_active' else ordinary.get('retry_after') or monitor.retry_delay(time.time()))
@@ -321,9 +388,11 @@ def prepare_with_retry(root,controller,limit=360,wait=time.sleep,deadline=None):
         wait(min(max(delay,1),remaining,15))
     return None
 
-def run(window,root,once=False,deadline=None):
+def run(window,root,once=False,deadline=None,*,cloud=None):
     from archive_profile import import_archive_login
-    controller=Controller();cloud=ArchiveCloud(controller)
+    if cloud is None:
+        controller=Controller();cloud=ArchiveCloud(controller)
+    else:controller=cloud.controller
     worker=ArchiveWorker(root,cloud,BrowserWriter(window,controller,cloud,root),lambda:read_closed_state(controller,root))
     monitor=cloud.monitor=worker.monitor
     if deadline is None:deadline=time.monotonic()+360
@@ -341,9 +410,12 @@ def run(window,root,once=False,deadline=None):
             if once and time.monotonic()>=deadline:
                 deadline_status(root,report,monitor);break
             status={}
-            if not once:monitor.forbidden_probes.clear()
+            if not once:
+                monitor.forbidden_probes.clear();cloud.start_pass()
             report={'at':time.time(),'pid':os.getpid(),'mode':'manual_batch' if once else 'background_pc','voice_changes':False,'voice_phase':report.get('voice_phase'),'voice_copied':voice_copied}
             progress_status(root,report,{'copied':ordinary_copied,'checked':ordinary_checked,'pending':0})
+            failure_note=None
+            candidates=None
             try:
                 import_archive_login(window)
                 identities,status,routes=read_closed_state(controller,root)
@@ -372,6 +444,7 @@ def run(window,root,once=False,deadline=None):
                             monitor.update(cid,time.time(),state=state)
                             report['last_job']={'source_id':cid,'state':state}
                         except Exception as error:
+                            raise_run_error(error)
                             monitor.update(cid,time.time(),error=error)
                             if isinstance(error,NotSubmitted) and ('draft' in str(error).lower() or 'send control' in str(error)):
                                 blocked_projects.add(item.get('gizmo_id'))
@@ -413,10 +486,15 @@ def run(window,root,once=False,deadline=None):
                         report.update(monitor.report(candidates),forbidden_reads=len(monitor.forbidden_probes))
             except Exception as error:
                 report['error']={'type':type(error).__name__,'message':str(error)[:200]}
+                if isinstance(error,ArchiveRunError):failure_note=error.note
+            if failure_note and candidates is not None:
+                report.update(monitor.report(candidates))
+                if monitor.forbidden_probes:report['forbidden_reads']=len(monitor.forbidden_probes)
             report['completed_at']=time.time()
-            report['note']=final_note(root,report,monitor,status)
+            report['note']=failure_note or final_note(root,report,monitor,status)
             report.pop('processing_source',None)
             write_status(root,report)
+            if failure_note:break
             if once:
                 if rate_limit_delay(root,monitor)>=max(0,deadline-time.monotonic()) and rate_limit_delay(root,monitor):break
                 ordinary_retry=report.get('ordinary',{}).get('retry_after')
@@ -477,11 +555,13 @@ def _run_locked(root,args):
         (root/'stop').unlink(missing_ok=True)
     if args.owner_pid:threading.Thread(target=watch_owner,args=(root,args.owner_pid),daemon=True).start()
     deadline=time.monotonic()+360 if args.once else None
+    cloud=None
     if args.once:
         prepared=False
         error=None
         try:
-            prepared=prepare_with_retry(root,Controller(),deadline=deadline)
+            controller=Controller();cloud=ArchiveCloud(controller)
+            prepared=prepare_with_retry(root,controller,deadline=deadline,cloud=cloud)
         except Exception as exc:
             error={'type':type(exc).__name__,'message':str(exc)[:200]}
         stopped=(root/'stop').exists()
@@ -509,7 +589,7 @@ def _run_locked(root,args):
     winforms.BrowserView.BrowserForm=BackgroundForm
     window=webview.create_window('Kas archive background worker','about:blank',hidden=True,focus=False,js_api=None)
     profile=str(Path(os.environ['LOCALAPPDATA'])/'KasControl'/'ArchiveWebView2')
-    webview.start(lambda:run(window,root,args.once,deadline=deadline),gui='edgechromium',debug=False,private_mode=False,storage_path=profile)
+    webview.start(lambda:run(window,root,args.once,deadline=deadline,cloud=cloud),gui='edgechromium',debug=False,private_mode=False,storage_path=profile)
 
 
 if __name__=='__main__':main()

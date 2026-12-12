@@ -5,13 +5,23 @@ import json
 import os
 import re
 import shlex
+import socket
 import subprocess
 import threading
 import time
 import uuid
 
+from curl_cffi import CurlError, CurlOpt, requests
+from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError, Timeout as CurlTimeout
+
 B = '/data/opt/alisa-standalone'
 BACKUPS = '/data/opt/kas-control-backups'
+CHATGPT_HOST = 'chatgpt.com'
+CHATGPT_ORIGIN = 'https://' + CHATGPT_HOST
+CHATGPT_API = CHATGPT_ORIGIN + '/backend-api'
+PROJECT_SIDEBAR = '/gizmos/snorlax/sidebar'
+PROJECT_SIDEBAR_PARAMS = {'limit':20,'conversations_per_gizmo':0,'owned_only':'true'}
+CHATGPT_DNS_TIMEOUT = 5
 VOICE_IDS = frozenset(('fathom','breeze','cove','ember','juniper','maple','glimmer','orbit','vale'))
 SSH = [os.path.join(os.environ.get('WINDIR',r'C:\Windows'),'System32','OpenSSH','ssh.exe'), '-T',
        '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=5',
@@ -19,6 +29,57 @@ SSH = [os.path.join(os.environ.get('WINDIR',r'C:\Windows'),'System32','OpenSSH',
 
 class ControlError(Exception):
     pass
+
+class ChatGPTConnectionError(ControlError):
+    pass
+
+class ChatGPTAccessError(ControlError):
+    def __init__(self,status_code):
+        super().__init__('ChatGPT отклонил доступ к списку. Обновите список; если ошибка повторяется, проверьте вход клиента колонки.')
+        self.status_code=status_code
+
+CHATGPT_CONNECTION_ERRORS = (ChatGPTConnectionError, ConnectionError, TimeoutError,
+                             socket.gaierror, CurlConnectionError, CurlTimeout)
+
+
+def _chatgpt_ipv4():
+    addresses = []
+    done = threading.Event()
+
+    def resolve():
+        try:
+            records = socket.getaddrinfo(CHATGPT_HOST,443,socket.AF_INET,socket.SOCK_STREAM)
+            addresses.extend(dict.fromkeys(row[4][0] for row in records if row[0]==socket.AF_INET))
+        except OSError:
+            pass
+        finally:
+            done.set()
+
+    # getaddrinfo has no portable per-call timeout. Discard a late result.
+    threading.Thread(target=resolve,daemon=True).start()
+    if not done.wait(CHATGPT_DNS_TIMEOUT) or not addresses:
+        raise ChatGPTConnectionError('ChatGPT недоступен с ПК. Системный DNS не вернул IPv4-адрес. Проверьте интернет и VPN.')
+    return addresses
+
+
+class ChatGPTSession(requests.Session):
+    def __init__(self, invalidate):
+        self._invalidate = invalidate
+        addresses = ','.join(_chatgpt_ipv4())
+        super().__init__(impersonate='chrome',verify=True,curl_options={
+            CurlOpt.RESOLVE: [f'{CHATGPT_HOST}:443:{addresses}'],
+            CurlOpt.ECH: 'false',
+        })
+
+    def request(self, method, url, **kwargs):
+        try:
+            return super().request(method,url,**kwargs)
+        except CHATGPT_CONNECTION_ERRORS:
+            self._invalidate(self)
+            raise ChatGPTConnectionError('ChatGPT недоступен с ПК. Проверьте интернет и VPN, затем обновите список.') from None
+        except CurlError:
+            self._invalidate(self)
+            raise
 
 def validate_id(value):
     if not isinstance(value,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',value):
@@ -320,16 +381,19 @@ class Cloud:
     def __init__(self,station): self.station=station;self.http=None;self._http_lock=threading.Lock()
 
     def transport(self):
-        from curl_cffi import requests
         with self._http_lock:
             if self.http is None:
                 auth=json.loads(self.station.run('cat '+B+'/state/web-session.json'))
-                transport=requests.Session(impersonate='chrome')
+                transport=ChatGPTSession(self.invalidate_transport)
                 transport.headers.update({'Authorization':'Bearer '+auth['access_token'],
-                    'User-Agent':auth.get('user_agent','Mozilla/5.0'),'Origin':'https://chatgpt.com','Referer':'https://chatgpt.com/'})
+                    'User-Agent':auth.get('user_agent','Mozilla/5.0'),'Origin':CHATGPT_ORIGIN,'Referer':CHATGPT_ORIGIN+'/'})
                 transport.cookies.update(auth.get('cookies',{}))
                 self.http=transport
             return self.http
+
+    def invalidate_transport(self,transport):
+        with self._http_lock:
+            if self.http is transport:self.http=None
 
     def request(self,path,params=None):
         from chat_requests import require_cloud_ready
@@ -340,7 +404,7 @@ class Cloud:
                 from chat_requests import pace_chat_read
                 pace_chat_read()
             require_cloud_ready()
-            r=transport.get('https://chatgpt.com/backend-api'+path,params=params,timeout=25,allow_redirects=False)
+            r=transport.get(CHATGPT_API+path,params=params,timeout=25,allow_redirects=False)
         except ControlError:
             raise
         except Exception:
@@ -350,10 +414,9 @@ class Cloud:
                 from chat_requests import defer_chat_reads,record_rate_limit
                 defer_chat_reads(getattr(r,'headers',{}).get('Retry-After'))
                 record_rate_limit(getattr(r,'headers',{}).get('Retry-After'))
-            with self._http_lock:
-                if self.http is transport:self.http=None
+            self.invalidate_transport(transport)
             if r.status_code in (401,403):
-                raise ControlError('ChatGPT отклонил доступ к списку. Обновите список; если ошибка повторяется, проверьте вход клиента колонки.')
+                raise ChatGPTAccessError(r.status_code)
             raise ControlError('ChatGPT вернул ошибку '+str(r.status_code)+'. Привязка не изменена.')
         try:return r.json()
         except Exception:raise ControlError('ChatGPT вернул неожиданный формат данных.') from None
@@ -372,7 +435,7 @@ class Cloud:
         raise ControlError('Список слишком большой. Получение остановлено без изменений.')
 
     def projects(self):
-        return parse_projects(self.pages('/gizmos/snorlax/sidebar',{'limit':20,'conversations_per_gizmo':0,'owned_only':'true'}))
+        return parse_projects(self.pages(PROJECT_SIDEBAR,PROJECT_SIDEBAR_PARAMS))
 
     def chats(self,project):
         rows=self.pages('/gizmos/'+validate_id(project)+'/conversations',{'limit':50,'owned_only':'true'})

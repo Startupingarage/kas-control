@@ -3,10 +3,9 @@ import json
 import os
 import re
 from pathlib import Path
-from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError, Timeout as CurlTimeout
 
 import archive_library
-from backend import ControlError, validate_id
+from backend import CHATGPT_CONNECTION_ERRORS, ControlError, validate_id
 from voice_archive import ArchiveError, archive_message, make_record, verify_archive, verify_closed_source, visible_snapshot
 
 FORBIDDEN_BACKOFF=(3600,6*3600,24*3600,7*86400)
@@ -14,6 +13,18 @@ FORBIDDEN_BACKOFF=(3600,6*3600,24*3600,7*86400)
 
 class NotSubmitted(RuntimeError):
     """The transport confirms that no message submission was attempted."""
+
+
+class ArchiveRunError(ControlError):
+    def __init__(self,note,message):
+        super().__init__(message)
+        self.note=note
+
+
+def raise_run_error(error):
+    # A browser precondition can stop the run and still confirm no send was attempted.
+    if isinstance(error,NotSubmitted):error=error.__cause__
+    if isinstance(error,ArchiveRunError):raise error from None
 
 
 class ConversationForbidden(ControlError):
@@ -37,11 +48,14 @@ class QueueMonitor:
         self.library_report=library_report
         self.items=json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {}
         self.forbidden_probes=set()
+        self.processing_source=None
         for cid,item in self.items.items():
             if item.get('state')=='error':
                 detail=item.get('detail','')
                 if forbidden_read(detail):
-                    self.update(cid,item.get('checked_at',0),error=ControlError(detail))
+                    checks=max(1,item.get('checks',{}).get('forbidden',0))
+                    item.update(state='forbidden',forbidden_id=item.get('forbidden_id',cid),
+                                retry_at=item.get('checked_at',0)+_forbidden_delay(checks))
                     continue
                 if 'Voice is active or its state is not confirmed' in detail:item['state']='voice_busy'
                 elif 'Non-text attachments require a separate verified backup' in detail:item['state']='attachments'
@@ -62,9 +76,15 @@ class QueueMonitor:
 
     def runnable(self,cid,now):return not self.forbidden(cid) and self.ready(cid,now)
 
+    def forbidden_probe_ready(self,cid,now):
+        # Older observations predate the account-wide access check.
+        return self.forbidden(cid) and cid not in self.forbidden_probes and (
+            not self.items[cid].get('forbidden_rechecked') or self.ready(cid,now))
+
     def defer_forbidden(self,cid,now):
         item=self.items[cid]
         item['retry_at']=now+_forbidden_delay(item.get('checks',{}).get('forbidden',1))
+        item['forbidden_rechecked']=True
 
     def throttled(self,now):
         return any(i['state']=='rate_limited' and i.get('retry_at',0)>now for i in self.items.values())
@@ -95,7 +115,7 @@ class QueueMonitor:
             elif 'draft' in detail.lower():state,delay='blocked_draft',120
             elif 'Voice is active or its state is not confirmed' in detail:state,delay='voice_busy',15
             elif 'Non-text attachments require a separate verified backup' in detail:state,delay='attachments',3600
-            elif (isinstance(error,(TimeoutError,ConnectionError,CurlConnectionError,CurlTimeout))
+            elif (isinstance(error,CHATGPT_CONNECTION_ERRORS)
                   or re.search(r'\bHTTP 50[0-4]\b',detail)
                   or 'TimeoutError: web client preparation failed' in detail
                   or 'ChatGPT недоступен с ПК.' in detail):state,delay='temporary_error',30
@@ -111,6 +131,7 @@ class QueueMonitor:
         if state=='forbidden':
             read_error=error if isinstance(error,ConversationForbidden) else getattr(error,'__cause__',None)
             item['forbidden_id']=getattr(read_error,'conversation_id',previous.get('forbidden_id',cid))
+            item['forbidden_rechecked']=True
         self.items[cid]=item
 
     def report(self,candidates):
@@ -301,6 +322,7 @@ class ArchiveWorker:
         archive=None
         cid=validate_id(identity.get('conversation_id'))
         project=validate_id(identity.get('gizmo_id'))
+        self.monitor.processing_source=cid
         job=self.job(cid)
         if job.get('state')=='deleted':return 'deleted'
         if self.monitor.forbidden(cid):raise ConversationForbidden(cid)
