@@ -4,8 +4,8 @@ import json
 import os
 import time
 from pathlib import Path
-from backend import validate_id
-from archive_worker import atomic_json,NotSubmitted
+from backend import CHATGPT_CONNECTION_ERRORS, validate_id
+from archive_worker import atomic_json,NotSubmitted,raise_run_error
 from voice_archive import ArchiveError,_visible,_parts,_branch
 
 def rate_limit_delay(root,monitor=None):
@@ -72,6 +72,7 @@ class OrdinaryArchive:
 
     def process(self,cid,project):
         validate_id(cid);validate_id(project)
+        self.worker.monitor.processing_source=cid
         path=self.root/('ordinary-'+cid+'.json')
         job=json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'source_id':cid,'project_id':project,'saved':{}}
         if job['source_id']!=cid or job['project_id']!=project:raise ArchiveError('Ordinary ledger identity mismatch')
@@ -144,6 +145,7 @@ def batch(worker,identities,status,root,deadline=None,progress=None,monitor=None
         summary['current']={'source_id':cid,'project_id':project,'state':phase} if cid or project else None
         if progress:progress(summary)
     def failed(error,project,cid=None):
+        raise_run_error(error)
         summary['errors'].append({'project_id':project,**({'source_id':cid} if cid else {}),'detail':str(error)[:180]})
         if 'Voice is active or its state is not confirmed' in str(error):
             summary.update(deferred='voice_active',retry_after=15)
@@ -151,7 +153,7 @@ def batch(worker,identities,status,root,deadline=None,progress=None,monitor=None
             from chat_requests import record_rate_limit
             if not rate_limit_delay(root,monitor):record_rate_limit(root=root)
             summary.update(deferred='rate_limited',retry_after=rate_limit_delay(root,monitor))
-        elif (isinstance(error,(TimeoutError,ConnectionError)) or 'HTTP 50' in str(error)
+        elif (isinstance(error,CHATGPT_CONNECTION_ERRORS) or 'HTTP 50' in str(error)
               or type(error).__name__ in ('ConnectionError','Timeout')
               or 'web client preparation failed' in str(error) or 'still streaming' in str(error)
               or 'ChatGPT web client unavailable' in str(error)):

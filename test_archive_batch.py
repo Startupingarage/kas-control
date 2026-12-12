@@ -1,9 +1,14 @@
-import tempfile,time,unittest,json
+import os,socket,tempfile,time,unittest,json
 from pathlib import Path
 from unittest.mock import Mock,patch
-from archive_desktop import prepare_batch,prepare_with_retry
-from archive_worker import ArchiveWorker,QueueMonitor
+from curl_cffi import requests
+from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError
+
+from archive_desktop import ArchiveCloud,prepare_batch,prepare_with_retry,run
+from archive_worker import ArchiveWorker,QueueMonitor,atomic_json
+from backend import CHATGPT_API,PROJECT_SIDEBAR,Controller
 from test_archive_worker import Cloud
+from test_backend import ipv4_records
 
 class BatchTests(unittest.TestCase):
     def test_ordinary_new_chat_requests_browser_but_managed_chat_is_not_duplicated(self):
@@ -88,14 +93,15 @@ class BatchTests(unittest.TestCase):
         forms=SimpleNamespace(BrowserView=SimpleNamespace(BrowserForm=object))
         def prepare(*args,**kwargs):clock[0]=300;return True
         with patch.object(sys,'argv',['archive_desktop.py','--once','--state',str(self.root)]), \
-             patch.dict(sys.modules,{'webview':webview,'webview.platforms':SimpleNamespace(winforms=forms)}), \
+             patch.dict(sys.modules,{'webview':webview,'webview.platforms':SimpleNamespace(winforms=forms),
+                                     'msvcrt':Mock(LK_NBLCK=1)}), \
              patch('archive_desktop.Controller',return_value=self.controller), \
              patch('archive_desktop.prepare_with_retry',side_effect=prepare) as preflight, \
              patch('archive_desktop.run') as browser, \
              patch('archive_desktop.time.monotonic',side_effect=lambda:clock[0]):
             main()
         self.assertEqual(preflight.call_args.kwargs['deadline'],460)
-        browser.assert_called_once_with(window,self.root,True,deadline=460)
+        browser.assert_called_once_with(window,self.root,True,deadline=460,cloud=self.cloud)
 
     def test_expired_browser_handoff_preserves_preflight_counts_without_cloud_reads(self):
         from archive_desktop import run
@@ -111,7 +117,7 @@ class BatchTests(unittest.TestCase):
 
     def test_preflight_final_rate_limit_preserves_previous_success_counts_and_error(self):
         clock=[100.0];attempts=[]
-        def prepare(root,controller,deadline=None):
+        def prepare(root,controller,deadline=None,*,cloud=None):
             attempts.append(clock[0]);limited=len(attempts)>1
             ordinary={'copied':0 if limited else 1,'checked':0 if limited else 2,'pending':0,
                       'retry_after':300 if limited else 30,'errors':[{'detail':'HTTP 429'}] if limited else []}
@@ -174,6 +180,7 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(final['ordinary']['copied'],1);self.assertEqual(final['ordinary']['checked'],1)
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
+        self.enterContext(patch.dict(os.environ,{'LOCALAPPDATA':str(self.root)}))
         self.cloud=Cloud();self.controller=Mock()
         self.identity={'id':'old','conversation_id':'source','gizmo_id':'project','project_session':True}
         self.status={'agent_connected':True,'phase':'idle','native':{'mode':'idle'},'error':''}
@@ -227,7 +234,7 @@ class BatchTests(unittest.TestCase):
 
     def test_retry_wait_status_names_network_error_accurately(self):
         seen=[]
-        def prepare(root,controller,deadline=None):
+        def prepare(root,controller,deadline=None,*,cloud=None):
             q=QueueMonitor(root/'observations.json')
             q.update('source',time.time(),error=TimeoutError('timeout'))
             report=q.report([self.identity]);report['note']='attention'
@@ -309,5 +316,133 @@ class BatchTests(unittest.TestCase):
         path=self.root/'job-source.json';job=json.loads(path.read_text(encoding='utf-8'));job['stable_since']=0;path.write_text(json.dumps(job),encoding='utf-8')
         self.assertTrue(prepare_batch(self.root,self.controller))
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['state'],'pending');self.assertFalse(self.cloud.deleted)
+
+class TransportBatchTests(unittest.TestCase):
+    def setUp(self):
+        temporary=tempfile.TemporaryDirectory();self.addCleanup(temporary.cleanup);self.root=Path(temporary.name)
+        station=Mock();station.status.return_value={'phase':'idle','native':{'mode':'idle'},'agent_connected':True}
+        station.run.return_value=json.dumps({'access_token':'fixture'})
+        self.controller=Controller(station);self.cloud=ArchiveCloud(self.controller)
+        self.identities=[{'id':f'slot-{i}','conversation_id':f'source-{i}','project_session':True,'gizmo_id':'project'}
+                         for i in range(10)]
+        self.ordinary=self.enterContext(patch('ordinary_archive.projects',return_value={}))
+        self.enterContext(patch('archive_desktop.read_closed_state',side_effect=lambda *_:(
+            self.identities,station.status(),{'project_sessions':True,'routes':[{'project_id':'project'}]})))
+        self.pace=self.enterContext(patch('archive_desktop.pace_chat_read'))
+        self.enterContext(patch('archive_desktop.require_cloud_ready'))
+        self.enterContext(patch('chat_requests.require_cloud_ready'))
+        self.resolve=self.enterContext(patch('backend.socket.getaddrinfo',return_value=ipv4_records('192.0.2.1')))
+        self.send=self.enterContext(patch.object(requests.Session,'request',autospec=True))
+
+    def prepare(self):
+        wait=Mock(side_effect=AssertionError('run should finish without waiting'))
+        self.assertFalse(prepare_with_retry(self.root,self.controller,wait=wait,cloud=self.cloud))
+        return json.loads((self.root/'status.json').read_text(encoding='utf-8'))
+
+    def paths(self):
+        self.assertTrue(all(call.args[1]=='GET' for call in self.send.call_args_list))
+        return [call.args[2].removeprefix(CHATGPT_API) for call in self.send.call_args_list]
+
+    def test_vpn_off_leaves_all_ten_sources_and_old_forbidden_counts_intact(self):
+        # A ready pending job must not open the browser on a machine-wide 403.
+        job=self.root/'job-source-0.json';atomic_json(job,{'state':'pending'})
+        observation={'state':'forbidden','checks':{'forbidden':4},'retry_at':time.time()+604800}
+        atomic_json(self.root/'observations.json',{'source-1':observation})
+        self.send.return_value=Mock(status_code=403)
+        report=self.prepare()
+        self.assertEqual(self.paths(),[PROJECT_SIDEBAR]);self.pace.assert_not_called()
+        self.assertEqual(report['note'],'access_denied')
+        self.assertEqual(report['error']['message'],'ChatGPT не пускает этот ПК. Проверьте VPN')
+        self.assertEqual(report['forbidden_sources'],1)
+        observations=QueueMonitor(self.root/'observations.json').items
+        self.assertEqual(observations['source-1'],observation)
+        self.assertTrue(all(item=={'state':'waiting'} for cid,item in observations.items() if cid!='source-1'))
+        self.assertEqual(json.loads(job.read_text()),{'state':'pending'})
+        self.assertEqual(list(self.root.glob('job-*.json')),[job])
+
+    def test_first_conversation_403_rechecks_access_before_marking_any_source(self):
+        self.send.side_effect=[Mock(status_code=200),Mock(status_code=403),Mock(status_code=403)]
+        report=self.prepare()
+        self.assertEqual(self.paths(),[PROJECT_SIDEBAR,'/conversation/source-0',PROJECT_SIDEBAR])
+        self.assertEqual(report['note'],'access_denied')
+        self.assertEqual(report['forbidden_sources'],0)
+        self.assertTrue(all(item['state']=='waiting' for item in report['queue']))
+        self.assertFalse(list(self.root.glob('job-*.json')))
+
+    def test_vpn_off_does_not_propagate_an_old_forbidden_reserve_to_a_copied_job(self):
+        atomic_json(self.root/'job-source-0.json',{'state':'copied','archive_id':'reserve'})
+        atomic_json(self.root/'observations.json',{'source-1':{'state':'forbidden','forbidden_id':'reserve',
+                                                           'checks':{'forbidden':4}}})
+        self.send.return_value=Mock(status_code=403)
+        report=self.prepare()
+        self.assertEqual(self.paths(),[PROJECT_SIDEBAR])
+        self.assertEqual(report['note'],'access_denied')
+        self.assertEqual(report['forbidden_sources'],1)
+        self.assertEqual(report['queue'][0]['state'],'waiting')
+
+    def test_conversation_403s_keep_k06_backoff_after_one_successful_recheck(self):
+        self.identities=self.identities[:2]
+        self.send.side_effect=[Mock(status_code=status) for status in (200,403,200,403)]
+        report=self.prepare()
+        self.assertEqual(self.paths(),[PROJECT_SIDEBAR,'/conversation/source-0',PROJECT_SIDEBAR,'/conversation/source-1'])
+        self.assertEqual(report['note'],'attention')
+        for item in report['queue']:
+            self.assertEqual(item['checks']['forbidden'],1)
+            self.assertEqual(item['retry_at']-item['checked_at'],3600)
+            self.assertTrue(item['forbidden_rechecked'])
+
+    def test_project_list_403_also_rechecks_access_before_reading_sources(self):
+        self.identities=[];self.ordinary.return_value={'project':True}
+        self.send.side_effect=[Mock(status_code=status) for status in (200,403,403)]
+        report=self.prepare()
+        self.assertEqual(self.paths(),[PROJECT_SIDEBAR,'/gizmos/project/conversations',PROJECT_SIDEBAR])
+        self.assertEqual(report['note'],'access_denied');self.pace.assert_not_called()
+
+    def test_second_initial_source_connection_failure_finishes_without_changing_jobs(self):
+        jobs={}
+        for item in self.identities:
+            path=self.root/f"job-{item['conversation_id']}.json"
+            atomic_json(path,{'state':'submitting'});jobs[path]=path.read_bytes()
+        self.resolve.side_effect=[ipv4_records('192.0.2.1'),socket.gaierror('DNS offline')]
+        self.send.side_effect=[Mock(status_code=200),CurlConnectionError('TCP offline')]
+        report=self.prepare()
+        self.assertEqual(self.paths(),[PROJECT_SIDEBAR,'/conversation/source-0'])
+        self.assertEqual(self.resolve.call_count,2)
+        self.assertEqual(report['note'],'connection_failed')
+        self.assertIn('Системный DNS',report['error']['message'])
+        self.assertEqual({path:path.read_bytes() for path in jobs},jobs)
+
+    def test_two_failing_sources_with_a_shared_reserve_also_stop_the_batch(self):
+        jobs={}
+        for item in self.identities[:3]:
+            path=self.root/f"job-{item['conversation_id']}.json"
+            atomic_json(path,{'state':'copied','archive_id':'reserve'});jobs[path]=path.read_bytes()
+        self.send.side_effect=[Mock(status_code=200),CurlConnectionError('TCP offline'),CurlConnectionError('TCP offline')]
+        report=self.prepare()
+        self.assertEqual(self.paths(),[PROJECT_SIDEBAR,'/conversation/reserve','/conversation/reserve'])
+        self.assertEqual(report['note'],'connection_failed')
+        self.assertEqual({path:path.read_bytes() for path in jobs},jobs)
+
+    def test_two_ordinary_read_failures_stop_the_batch_without_staging_a_write(self):
+        self.identities=[];self.ordinary.return_value={'project':True}
+        items=[{'id':f'ordinary-{i}','gizmo_id':'project'} for i in range(3)]
+        self.send.side_effect=[Mock(status_code=200),Mock(status_code=200,json=Mock(return_value={'items':items})),
+                               CurlConnectionError('TCP offline'),CurlConnectionError('TCP offline')]
+        report=self.prepare()
+        self.assertEqual(self.paths(),[PROJECT_SIDEBAR,'/gizmos/project/conversations','/conversation/ordinary-0','/conversation/ordinary-1'])
+        self.assertEqual(report['note'],'connection_failed')
+        self.assertFalse(list(self.root.glob('ordinary-ordinary-*.json')))
+
+    def test_browser_phase_stops_after_two_initial_source_connection_failures(self):
+        window=Mock();writer=Mock()
+        self.send.side_effect=[Mock(status_code=200),CurlConnectionError('TCP offline'),CurlConnectionError('TCP offline')]
+        with patch('archive_profile.import_archive_login'),patch('archive_desktop.BrowserWriter',return_value=writer), \
+             patch('archive_desktop.time.sleep',side_effect=AssertionError('run should finish without waiting')):
+            run(window,self.root,once=True,cloud=self.cloud)
+        report=json.loads((self.root/'status.json').read_text(encoding='utf-8'))
+        self.assertEqual(self.paths(),[PROJECT_SIDEBAR,'/conversation/source-0','/conversation/source-1'])
+        self.assertEqual(report['note'],'connection_failed')
+        self.assertFalse(list(self.root.glob('job-*.json')))
+        writer.assert_not_called();window.destroy.assert_called_once()
 
 if __name__=='__main__':unittest.main()

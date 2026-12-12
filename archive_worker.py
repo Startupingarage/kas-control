@@ -3,9 +3,9 @@ import json
 import os
 import re
 from pathlib import Path
-from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError, Timeout as CurlTimeout
 
-from backend import ControlError, validate_id
+import archive_library
+from backend import CHATGPT_CONNECTION_ERRORS, ControlError, validate_id
 from voice_archive import ArchiveError, archive_message, make_record, verify_archive, verify_closed_source, visible_snapshot
 
 FORBIDDEN_BACKOFF=(3600,6*3600,24*3600,7*86400)
@@ -13,6 +13,18 @@ FORBIDDEN_BACKOFF=(3600,6*3600,24*3600,7*86400)
 
 class NotSubmitted(RuntimeError):
     """The transport confirms that no message submission was attempted."""
+
+
+class ArchiveRunError(ControlError):
+    def __init__(self,note,message):
+        super().__init__(message)
+        self.note=note
+
+
+def raise_run_error(error):
+    # A browser precondition can stop the run and still confirm no send was attempted.
+    if isinstance(error,NotSubmitted):error=error.__cause__
+    if isinstance(error,ArchiveRunError):raise error from None
 
 
 class ConversationForbidden(ControlError):
@@ -31,15 +43,19 @@ def _forbidden_delay(checks):
 
 class QueueMonitor:
     """Observations do not alter archive jobs or authorize deletion."""
-    def __init__(self,path):
+    def __init__(self,path,*,library_report=None):
         self.path=Path(path)
+        self.library_report=library_report
         self.items=json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {}
         self.forbidden_probes=set()
+        self.processing_source=None
         for cid,item in self.items.items():
             if item.get('state')=='error':
                 detail=item.get('detail','')
                 if forbidden_read(detail):
-                    self.update(cid,item.get('checked_at',0),error=ControlError(detail))
+                    checks=max(1,item.get('checks',{}).get('forbidden',0))
+                    item.update(state='forbidden',forbidden_id=item.get('forbidden_id',cid),
+                                retry_at=item.get('checked_at',0)+_forbidden_delay(checks))
                     continue
                 if 'Voice is active or its state is not confirmed' in detail:item['state']='voice_busy'
                 elif 'Non-text attachments require a separate verified backup' in detail:item['state']='attachments'
@@ -60,9 +76,15 @@ class QueueMonitor:
 
     def runnable(self,cid,now):return not self.forbidden(cid) and self.ready(cid,now)
 
+    def forbidden_probe_ready(self,cid,now):
+        # Older observations predate the account-wide access check.
+        return self.forbidden(cid) and cid not in self.forbidden_probes and (
+            not self.items[cid].get('forbidden_rechecked') or self.ready(cid,now))
+
     def defer_forbidden(self,cid,now):
         item=self.items[cid]
         item['retry_at']=now+_forbidden_delay(item.get('checks',{}).get('forbidden',1))
+        item['forbidden_rechecked']=True
 
     def throttled(self,now):
         return any(i['state']=='rate_limited' and i.get('retry_at',0)>now for i in self.items.values())
@@ -93,7 +115,7 @@ class QueueMonitor:
             elif 'draft' in detail.lower():state,delay='blocked_draft',120
             elif 'Voice is active or its state is not confirmed' in detail:state,delay='voice_busy',15
             elif 'Non-text attachments require a separate verified backup' in detail:state,delay='attachments',3600
-            elif (isinstance(error,(TimeoutError,ConnectionError,CurlConnectionError,CurlTimeout))
+            elif (isinstance(error,CHATGPT_CONNECTION_ERRORS)
                   or re.search(r'\bHTTP 50[0-4]\b',detail)
                   or 'TimeoutError: web client preparation failed' in detail
                   or 'ChatGPT недоступен с ПК.' in detail):state,delay='temporary_error',30
@@ -109,18 +131,22 @@ class QueueMonitor:
         if state=='forbidden':
             read_error=error if isinstance(error,ConversationForbidden) else getattr(error,'__cause__',None)
             item['forbidden_id']=getattr(read_error,'conversation_id',previous.get('forbidden_id',cid))
+            item['forbidden_rechecked']=True
         self.items[cid]=item
 
     def report(self,candidates):
         self.items={i['conversation_id']:self.items.get(i['conversation_id'],{'state':'waiting'}) for i in candidates}
         atomic_json(self.path,self.items)
         states=[x.get('content_state') or x['state'] for x in self.items.values()]
-        return {'remaining_sources':sum(s not in ('empty','missing','deleted') for s in states),
+        report={'remaining_sources':sum(s not in ('empty','missing','deleted') for s in states),
                 'empty_sources':states.count('empty'),'missing_sources':states.count('missing'),
                 'forbidden_sources':states.count('forbidden'),
                 'blocked_sources':sum(s in ('blocked_draft','error','attachments','temporary_error','forbidden') for s in states),
                 'queue':[{'source_id':i['conversation_id'],'title':i.get('title'),'project_id':i.get('gizmo_id'),
                           **self.items[i['conversation_id']]} for i in candidates]}
+        if self.library_report is not None:
+            report.update(self.library_report(candidates))
+        return report
 
 
 def atomic_json(path, value, *, temporary=None):
@@ -197,7 +223,10 @@ class ArchiveWorker:
     def __init__(self,root,cloud,write,closed_state):
         self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True)
         self.cloud=cloud;self.write=write;self.closed_state=closed_state
-        self.monitor=QueueMonitor(self.root/'observations.json')
+        self.library_root=(self.root.parent if self.root.name.casefold()=='archive' else self.root)/'Library'
+        self._library_stored={}
+        self._library_errors={}
+        self.monitor=QueueMonitor(self.root/'observations.json',library_report=self._library_report)
         self.bindings_path=self.root/'bindings.json'
         self.bindings=json.loads(self.bindings_path.read_text(encoding='utf-8')) if self.bindings_path.exists() else {}
 
@@ -207,6 +236,42 @@ class ArchiveWorker:
 
     def save(self,cid,job):
         atomic_json(self.root/('job-'+validate_id(cid)+'.json'),job)
+
+    def _store_library(self,identity,job=None):
+        cid=identity['conversation_id']
+        try:
+            if job is None and cid in self._library_stored:
+                return
+            job=self.job(cid) if job is None else job
+            name=job.get('snapshot','')
+            if not name.startswith('source-') or name==self._library_stored.get(cid):
+                return
+            self._library_stored.pop(cid,None)
+            record=job['record']
+            if record.get('empty_session'):
+                self._library_stored[cid]=name
+                return
+            if Path(name).name!=name:
+                raise ValueError('Invalid source snapshot path')
+            snapshot,saved_record=archive_library.read_snapshot(self.root/name)
+            if saved_record!=record or record['source_id']!=cid:
+                raise ValueError('Library snapshot does not match the archive job')
+            project=record['project_id']
+            title=snapshot.get('project_title')
+            if identity.get('gizmo_id')==project:
+                title=identity.get('project_name') or title
+            archive_library.store(self.library_root,project,title,snapshot,record)
+            self._library_stored[cid]=name
+        except Exception as error:
+            self._library_errors[cid]=type(error).__name__
+
+    def _library_report(self,candidates):
+        # Both preflight and the browser pass report the queue, even when pending jobs are skipped.
+        for identity in candidates:
+            self._store_library(identity)
+        errors=[{'source_id':cid,'type':kind} for cid,kind in self._library_errors.items()]
+        self._library_errors.clear()
+        return {'library_error':errors} if errors else {}
 
     def _bind(self,project,cid):
         validate_id(cid)
@@ -257,6 +322,7 @@ class ArchiveWorker:
         archive=None
         cid=validate_id(identity.get('conversation_id'))
         project=validate_id(identity.get('gizmo_id'))
+        self.monitor.processing_source=cid
         job=self.job(cid)
         if job.get('state')=='deleted':return 'deleted'
         if self.monitor.forbidden(cid):raise ConversationForbidden(cid)
@@ -286,9 +352,14 @@ class ArchiveWorker:
                 archive_id=self._reconcile_copy(job['record'],old_source)
                 self._bind(project,archive_id)
             snapshot='source-'+cid+'-'+record['sha256']+'.json'
-            atomic_json(self.root/snapshot,visible_snapshot(source))
+            saved=visible_snapshot(source)
+            created=source.get('create_time')
+            if type(created) in (int,float):
+                saved['create_time']=created
+            atomic_json(self.root/snapshot,saved)
             job={'state':'pending','record':record,'snapshot':snapshot,'stable_since':now}
             self.save(cid,job)
+            self._store_library(identity,job)
             return 'pending'
         if job['state']=='pending':
             if now-job['stable_since']<30:return 'pending'
