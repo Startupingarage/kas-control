@@ -101,7 +101,14 @@ test('new chat selects a project independently and saves its command there',asyn
   expect(await page.evaluate(()=>window.__demoCalls)).not.toContain('create_chat');
   await page.getByRole('button',{name:'Новый чат',exact:true}).click();
   await expect(project).toHaveText('Core Drone OS');
-  await project.focus();await page.keyboard.press('ArrowDown');await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');
+  await project.focus();await page.keyboard.press('ArrowDown');
+  // Wait for each highlight before the next key: the popup opens and focuses its
+  // selected item asynchronously, so blind key presses race on a fast runner.
+  const option=(name:string)=>page.getByRole('option',{name,exact:true});
+  await expect(option('Core Drone OS')).toHaveAttribute('data-highlighted','');
+  await page.keyboard.press('ArrowDown');
+  await expect(option('Работа и проекты')).toHaveAttribute('data-highlighted','');
+  await page.keyboard.press('Enter');
   await expect(project).toHaveText('Работа и проекты');
   await page.getByLabel('Название чата',{exact:true}).fill('Рабочие планы');
   await page.getByLabel('Фраза вызова (необязательно)',{exact:true}).fill('открой планы');
