@@ -18,12 +18,19 @@ from chat_requests import pace_chat_read,defer_chat_reads,record_rate_limit,requ
 # Single-line JSON payloads can acquire visual line breaks around styled links.
 EDITOR_TEXT="(e=>e?.children.length===1&&e.firstElementChild.tagName==='P'&&!e.querySelector('br,div,p p')?e.textContent:e?.innerText)"
 
+MANUAL_SECONDS=360
+SCHEDULED_SECONDS=1800
+HEARTBEAT_SECONDS=30
+_status_lock=threading.Lock()
+
 HISTORY_KEEP=120
 FORBIDDEN_PROBES_PER_BATCH=2
 
 def write_status(root,report):
     """Write status.json; a completed run also leaves status-<ms>.json for archive_report.py."""
-    atomic_json(root/'status.json',report)
+    with _status_lock:
+        if 'completed_at' not in report:report['heartbeat_at']=time.time()
+        atomic_json(root/'status.json',report)
     completed=report.get('completed_at')
     if type(completed) not in (int,float):return
     try:
@@ -31,6 +38,20 @@ def write_status(root,report):
         # About two months of the twice-daily schedule; older copies are only history.
         for old in sorted(root.glob('status-*.json'))[:-HISTORY_KEEP]:old.unlink(missing_ok=True)
     except OSError:pass
+
+def refresh_heartbeat(root):
+    path=root/'status.json'
+    try:
+        with _status_lock:
+            report=json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(report,dict) or 'completed_at' in report:return
+            report['heartbeat_at']=time.time()
+            atomic_json(path,report)
+    except (OSError,ValueError):pass
+
+def heartbeat_loop(root,done):
+    while not done.wait(HEARTBEAT_SECONDS):
+        refresh_heartbeat(root)
 
 def progress_status(root,report,ordinary=None):
     if ordinary is not None:
@@ -154,9 +175,7 @@ class BrowserWriter:
         if not done.wait(25):raise TimeoutError('Web client request timed out')
         return result[0]
     def heartbeat(self):
-        path=self.root/'status.json'
-        if path.exists():
-            report=json.loads(path.read_text(encoding='utf-8'));progress_status(self.root,report)
+        refresh_heartbeat(self.root)
     def require_idle(self):
         if self.controller.station.status().get('phase')!='idle':
             raise NotSubmitted('Voice is active or its state is not confirmed')
@@ -356,7 +375,7 @@ def prepare_batch(root,controller,deadline=None,*,cloud=None):
     return not failure_note and (needs_browser or bool(ordinary.get('pending'))) and not rate_limit_delay(root,monitor)
 
 
-def prepare_with_retry(root,controller,limit=360,wait=time.sleep,deadline=None,*,cloud=None):
+def prepare_with_retry(root,controller,limit=MANUAL_SECONDS,wait=time.sleep,deadline=None,*,cloud=None):
     if deadline is None:deadline=time.monotonic()+limit
     if cloud is None:cloud=ArchiveCloud(controller)
     totals={'copied':0,'checked':0}
@@ -395,7 +414,7 @@ def run(window,root,once=False,deadline=None,*,cloud=None):
     else:controller=cloud.controller
     worker=ArchiveWorker(root,cloud,BrowserWriter(window,controller,cloud,root),lambda:read_closed_state(controller,root))
     monitor=cloud.monitor=worker.monitor
-    if deadline is None:deadline=time.monotonic()+360
+    if deadline is None:deadline=time.monotonic()+MANUAL_SECONDS
     previous=json.loads((root/'status.json').read_text(encoding='utf-8')) if once and (root/'status.json').exists() else {}
     ordinary_copied=previous.get('ordinary',{}).get('copied',0)
     ordinary_checked=previous.get('ordinary',{}).get('checked',0)
@@ -550,11 +569,25 @@ def main():
 
 
 def _run_locked(root,args):
-    if args.scheduled:
-        args.once=True
-        (root/'stop').unlink(missing_ok=True)
+    if args.scheduled:args.once=True
+    budget=SCHEDULED_SECONDS if args.scheduled else MANUAL_SECONDS
+    deadline=time.monotonic()+budget if args.once else None
     if args.owner_pid:threading.Thread(target=watch_owner,args=(root,args.owner_pid),daemon=True).start()
-    deadline=time.monotonic()+360 if args.once else None
+    # The launcher clears stale stop requests before spawning us.
+    if (root/'stop').exists():
+        write_status(root,dict(pid=os.getpid(),note='stopped',completed_at=time.time()))
+        return
+    progress_status(root,dict(pid=os.getpid()))
+    done=threading.Event()
+    pulse=threading.Thread(target=heartbeat_loop,args=(root,done),daemon=True)
+    pulse.start()
+    try:
+        _run_session(root,args,deadline)
+    finally:
+        done.set()
+        pulse.join()
+
+def _run_session(root,args,deadline):
     cloud=None
     if args.once:
         prepared=False
@@ -579,6 +612,7 @@ def _run_locked(root,args):
         if not prepared:return
         if time.monotonic()>=deadline:
             deadline_status(root,json.loads((root/'status.json').read_text(encoding='utf-8')),QueueMonitor(root/'observations.json'));return
+    progress_status(root,json.loads((root/'status.json').read_text(encoding='utf-8')))
     import webview
     from webview.platforms import winforms
     # pywebview 6.2.1 implements hidden startup as Show/Hide; never show this worker's form.

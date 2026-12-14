@@ -37,6 +37,7 @@ class ScheduleTests(unittest.TestCase):
         with patch('archive_schedule.time.time',side_effect=lambda:clock[0]),patch('archive_schedule.enabled',return_value=True):
             timer.run()
         self.assertEqual(archive.start.call_count,2)
+        archive.start.assert_called_with(wait_for_start=True,scheduled=True)
         self.assertTrue(all(seconds<=60 for seconds in waits))
         saved=json.loads(preference_path().with_name('archive-timer.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['next_run_at'],clock[0]+43200)

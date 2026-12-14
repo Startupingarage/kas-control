@@ -39,14 +39,14 @@ class ArchiveControl:
             if self.running:self._stop()
             elif self.working:(self.root/'stop').touch()
 
-    def start(self,*,wait_for_start=False):
+    def start(self,*,wait_for_start=False,scheduled=False):
         try:
-            self._start(background=not wait_for_start)
+            self._start(background=not wait_for_start,scheduled=scheduled)
         except ControlError as error:
             if not wait_for_start:self._publish_start_error(str(error))
             raise
 
-    def _start(self,*,background=False):
+    def _start(self,*,background=False,scheduled=False):
         with self._start_guard:
             if self.working:return
             for path in (Path(os.environ.get('TEMP') or tempfile.gettempdir()),self.local_appdata):
@@ -57,6 +57,7 @@ class ArchiveControl:
             if getattr(sys,'frozen',False):
                 command=[str(Path(sys.executable).parent/'KasArchiveWorker.exe')]
             else:command=[sys.executable,str(Path(__file__).parent/'archive_desktop.py')]
+            if scheduled:command.append('--scheduled')
             self.root.mkdir(parents=True,exist_ok=True)
             (self.root/'stop').unlink(missing_ok=True)
             started_at=self.started_at=time.time()
