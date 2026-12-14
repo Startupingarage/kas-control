@@ -168,7 +168,8 @@ class ArchiveCloud:
 
 
 class BrowserWriter:
-    def __init__(self,window,controller,cloud,root):
+    def __init__(self,window,controller,cloud,root,*,before_send=None):
+        self.before_send=before_send
         self.window=window;self.controller=controller;self.cloud=cloud;self.root=root
     def evaluate(self,script):
         done=threading.Event();result=[]
@@ -226,6 +227,7 @@ class BrowserWriter:
                 target=self.cloud.read(cid)
                 if not target or target.get('gizmo_id')!=project or target.get('is_archived'):
                     raise NotSubmitted('Reserved chat moved before submission')
+                if self.before_send:self.before_send(target)
             # Unknown outcome from this point must be reconciled, never blindly resubmitted.
             self.require_idle()
             may_have_sent=True
@@ -552,6 +554,54 @@ def run(window,root,once=False,deadline=None,*,cloud=None):
         window.destroy()
 
 
+def repair_one(window,root,sha):
+    """Explicit repair under the worker lock. Do not process the rest of the queue."""
+    from archive_profile import import_archive_login
+    report=dict(pid=os.getpid(),at=time.time(),mode='manual_batch',voice_changes=False,voice_copied=0)
+    try:
+        controller=Controller()
+        cloud=ArchiveCloud(controller)
+        def check_destination(archive):
+            from voice_archive import damaged_copy_id
+            job=worker.job(cid)
+            snapshot=json.loads((root/job['snapshot']).read_text(encoding='utf-8'))
+            if (archive.get('conversation_id')!=job['repair']['archive_id']
+                    or damaged_copy_id(job['record'],archive,snapshot)!=job['repair']['previous_message_id']):
+                raise ControlError('Repair target changed; no submission')
+            worker._closed(job['record'])
+        writer=BrowserWriter(window,controller,cloud,root,before_send=check_destination)
+        worker=ArchiveWorker(root,cloud,writer,lambda:read_closed_state(controller,root))
+        monitor=cloud.monitor=worker.monitor
+        monitor.library_report=None
+        people,status,_=read_closed_state(controller,root)
+        candidates=[i for i in people if i.get('conversation_id') in monitor.items]
+        if len(candidates)!=len(monitor.items) or {i['conversation_id'] for i in candidates}!=set(monitor.items):
+            raise ControlError('Queue changed; refresh before repair')
+        matches=[i for i in candidates if worker.job(i['conversation_id']).get('record',{}).get('sha256')==sha]
+        if len(matches)!=1:raise ControlError('Repair target is missing or ambiguous')
+        target=matches[0]
+        cid=target['conversation_id']
+        report.update(monitor.report(candidates),processing_source=cid,voice_phase=status.get('phase'))
+        progress_status(root,report)
+        import_archive_login(window)
+        worker.repair_copy(target,sha,time.time())
+        monitor.update(cid,time.time(),state='copied')
+        report.update(monitor.report(candidates))
+        progress_status(root,report)
+        state=worker.process(target,time.time())
+        monitor.update(cid,time.time(),state=state)
+        report.update(monitor.report(candidates),voice_copied=int(state=='deleted'))
+        report['note']=final_note(root,report,monitor,status)
+    except Exception as error:
+        report.update(note='error',error={'type':type(error).__name__,'message':str(error)[:200]})
+    finally:
+        try:
+            report.pop('processing_source',None)
+            report['completed_at']=time.time()
+            write_status(root,report)
+        finally:window.destroy()
+
+
 def watch_owner(root,pid):
     import ctypes
     from ctypes import wintypes
@@ -574,7 +624,11 @@ def main():
     parser.add_argument('--owner-pid',type=int)
     parser.add_argument('--once',action='store_true')
     parser.add_argument('--scheduled',action='store_true')
-    args=parser.parse_args();root=args.state or Path(os.environ['LOCALAPPDATA'])/'KasControl'/'Archive'
+    parser.add_argument('--repair-copy',metavar='SHA256',help='repair one damaged submission by record digest')
+    args=parser.parse_args()
+    if args.repair_copy is not None and (args.once or args.scheduled or not re.fullmatch('[0-9a-f]{64}',args.repair_copy)):
+        parser.error('repair requires a single SHA-256 and no batch flags')
+    root=args.state or Path(os.environ['LOCALAPPDATA'])/'KasControl'/'Archive'
     root.mkdir(parents=True,exist_ok=True)
     import msvcrt
     with (root/'worker.lock').open('a+b') as lock:
@@ -647,7 +701,10 @@ def _run_session(root,args,deadline):
     winforms.BrowserView.BrowserForm=BackgroundForm
     window=webview.create_window('Kas archive background worker','about:blank',hidden=True,focus=False,js_api=None)
     profile=str(Path(os.environ['LOCALAPPDATA'])/'KasControl'/'ArchiveWebView2')
-    webview.start(lambda:run(window,root,args.once,deadline=deadline,cloud=cloud),gui='edgechromium',debug=False,private_mode=False,storage_path=profile)
+    def start_worker():
+        if getattr(args,'repair_copy',None):repair_one(window,root,args.repair_copy)
+        else:run(window,root,args.once,deadline=deadline,cloud=cloud)
+    webview.start(start_worker,gui='edgechromium',debug=False,private_mode=False,storage_path=profile)
 
 
 if __name__=='__main__':main()

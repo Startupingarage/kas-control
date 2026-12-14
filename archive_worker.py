@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 import archive_library
+from voice_archive import damaged_copy_id, repair_message
 from backend import CHATGPT_CONNECTION_ERRORS, ControlError, validate_id
 from voice_archive import ArchiveError, archive_message, make_record, verify_archive, verify_closed_source, visible_snapshot
 
@@ -300,6 +301,51 @@ class ArchiveWorker:
         if len(found)!=1:raise ArchiveError('Submission uncertain; no unique verified copy, no automatic resend')
         return found[0]
 
+    def _check_repair_snapshot(self,job):
+        r=job['record']
+        name=job['snapshot']
+        if (name!=f"source-{r['source_id']}-{r['sha256']}.json"
+                or archive_library.read_snapshot(self.root/name)[1]!=r
+                or not archive_library.verify(self.library_root,r['project_id'],r['source_id'],r['sha256'])):
+            raise ArchiveError('Local repair evidence unavailable; retain source')
+
+    def repair_copy(self,identity,expected_sha,now):
+        """One explicit, version-pinned repair. Ordinary retries only reconcile."""
+        cid=validate_id(identity['conversation_id'])
+        project=validate_id(identity['gizmo_id'])
+        job=self.job(cid)
+        r=job.get('record',{})
+        bound=self.bindings.get(project)
+        if (job.get('state')!='submitting' or job.get('repair') or not bound or bound==cid
+                or r.get('source_id')!=cid or r.get('project_id')!=project
+                or r.get('sha256')!=expected_sha or not r.get('messages')
+                or not self.monitor.runnable(cid,now)):
+            raise ArchiveError('Repair requires an eligible unresolved submission')
+        self._closed(r)
+        self._check_repair_snapshot(job)
+        source=self.cloud.read(cid)
+        archive=self.cloud.read(bound)
+        if not source or not archive or archive.get('conversation_id')!=bound:
+            raise ArchiveError('Repair source or destination unavailable')
+        prior=damaged_copy_id(r,archive,source)
+        self._closed(r)
+        job['repair']={'previous_message_id':prior,'archive_id':bound,'started_at':now}
+        self.save(cid,job)
+        try:
+            actual=self.write(project,bound,repair_message(r))
+        except NotSubmitted:
+            job.pop('repair')
+            self.save(cid,job)
+            raise
+        if actual!=bound:raise ArchiveError('Unexpected repair destination')
+        saved=getattr(self.write,'confirmed_archive',None)
+        if not isinstance(saved,dict):saved=self.cloud.read(bound)
+        if not saved or saved.get('conversation_id')!=bound:
+            raise ArchiveError('Repair not confirmed')
+        verify_archive(r,saved,source)
+        job.update(state='copied',archive_id=bound)
+        self.save(cid,job)
+
     def _pending_batch(self,cid,job,source,now):
         batch=[(cid,job,source)]
         for path in sorted(self.root.glob('job-*.json')):
@@ -400,6 +446,11 @@ class ArchiveWorker:
         self.cloud.rename(job['archive_id'],'Резервный голосовой чат')
         self._closed(record)
         atomic_json(self.root/('copy-proof-'+cid+'-'+record['sha256']+'.json'),visible_snapshot(archive))
+        if job.get('repair'):
+            self._check_repair_snapshot(job)
+            receipt=json.loads((self.root/('copy-proof-'+cid+'-'+record['sha256']+'.json')).read_text(encoding='utf-8'))
+            if verify_archive(record,receipt,fresh)!=proof:
+                raise ArchiveError('Repair receipt does not match; retain source')
         job.update(state='deleting',archive_message_id=proof,verified_at=now)
         self.save(cid,job)
         self.cloud.delete(cid)

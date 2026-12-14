@@ -17,6 +17,95 @@ class Cloud:
 
 
 class ArchiveWorkerTests(unittest.TestCase):
+    def damaged_submission(self):
+        from voice_archive import archive_message
+        self.cloud.docs['source']['mapping']['a']['message']['content']['parts']=['**Test** https://example.org/a_b']
+        self.process(0)
+        job=self.worker.job('source')
+        job['state']='submitting'
+        self.worker.save('source',job)
+        self.worker._bind('project','archive')
+        self.original=archive_message([job['record']])
+        self.cloud.docs['archive']=destination(self.original.replace('**Test**','changed'))
+        return job['record']
+
+    def test_targeted_repair_only_processes_selected_digest(self):
+        import json
+        from unittest.mock import Mock,patch
+        import archive_desktop as desktop
+        record=self.damaged_submission()
+        self.worker.monitor.report([self.identity])
+        other={'state':'waiting'}
+        self.worker.monitor.items['unrelated']=other
+        identities=[self.identity,dict(conversation_id='unrelated',gizmo_id='project')]
+        self.worker.monitor.report(identities)
+        window=Mock()
+        with patch.object(desktop,'Controller'),patch.object(desktop,'ArchiveCloud',return_value=self.cloud), \
+             patch.object(desktop,'BrowserWriter',return_value=self.write), \
+             patch.object(desktop,'read_closed_state',return_value=(identities,self.status,self.routes)), \
+             patch('archive_profile.import_archive_login'):
+            desktop.repair_one(window,self.worker.root,record['sha256'])
+        window.destroy.assert_called_once()
+        self.assertEqual(self.cloud.deleted,['source'])
+        self.assertEqual(QueueMonitor(self.worker.monitor.path).items['unrelated'],other)
+        self.assertEqual(json.loads((self.worker.root/'status.json').read_text())['voice_copied'],1)
+
+    def test_repair_preserves_json_and_requires_new_readback(self):
+        import json
+        record=self.damaged_submission()
+        self.worker.repair_copy(self.identity,record['sha256'],100)
+        text,=self.writes
+        self.assertNotIn('**Test**',text)
+        self.assertEqual(json.loads(text[text.index('{'):text.rindex('}')+1]),record)
+        self.assertEqual(self.worker.job('source')['state'],'copied')
+        self.assertFalse(self.cloud.deleted)
+        self.assertEqual(self.process(110),'deleted')
+        self.assertEqual(self.cloud.deleted,['source'])
+
+    def test_repair_refuses_missing_valid_or_duplicate_blocks(self):
+        record=self.damaged_submission()
+        for text in ('unrelated',self.original,self.original*2,self.original.replace('Test','x')*2):
+            self.cloud.docs['archive']=destination(text)
+            with self.assertRaises(ValueError):self.worker.repair_copy(self.identity,record['sha256'],100)
+        self.assertFalse(self.writes or self.cloud.deleted)
+
+    def test_repair_requires_version_local_library_and_closed_source(self):
+        record=self.damaged_submission()
+        with self.assertRaises(ValueError):self.worker.repair_copy(self.identity,'0'*64,100)
+        self.status['phase']='active'
+        with self.assertRaises(ValueError):self.worker.repair_copy(self.identity,record['sha256'],100)
+        self.status['phase']='idle'
+        from unittest.mock import patch
+        with patch('archive_library.verify',return_value=False):
+            with self.assertRaises(ValueError):self.worker.repair_copy(self.identity,record['sha256'],100)
+        self.cloud.docs['source']['title']='different'
+        with self.assertRaises(ValueError):self.worker.repair_copy(self.identity,record['sha256'],100)
+        self.assertFalse(self.writes or self.cloud.deleted)
+
+    def test_uncertain_repair_never_resends(self):
+        record=self.damaged_submission()
+        self.fail_after_send=True
+        with self.assertRaises(RuntimeError):self.worker.repair_copy(self.identity,record['sha256'],100)
+        self.fail_after_send=False
+        with self.assertRaises(ValueError):self.worker.repair_copy(self.identity,record['sha256'],110)
+        self.assertEqual(self.process(120),'deleted')
+        self.assertEqual(len(self.writes),1)
+
+    def test_repair_tampered_readback_preserves_source(self):
+        record=self.damaged_submission()
+        self.worker.repair_copy(self.identity,record['sha256'],100)
+        self.cloud.docs['archive']=destination(self.writes[0]+'!')
+        with self.assertRaises(ValueError):self.process(110)
+        self.assertFalse(self.cloud.deleted)
+
+    def test_repair_receipt_requires_intact_local_copy(self):
+        from unittest.mock import patch
+        record=self.damaged_submission()
+        self.worker.repair_copy(self.identity,record['sha256'],100)
+        with patch('archive_library.verify',return_value=False):
+            with self.assertRaises(ValueError):self.process(110)
+        self.assertFalse(self.cloud.deleted)
+
     def test_resuming_verified_copy_reads_archive_then_one_fresh_source(self):
         from unittest.mock import patch
         self.process(0);self.busy_after_send=True
