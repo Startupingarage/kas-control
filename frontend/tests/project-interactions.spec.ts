@@ -61,3 +61,12 @@ test('creating a project from history never shows the previous project conversat
  await page.getByRole('button',{name:'Выбрать проект'}).click();await page.getByLabel('Название нового проекта').fill('Новая история');await page.getByRole('button',{name:'Создать проект',exact:true}).click();await page.getByRole('button',{name:'Закрыть выбор проекта'}).click();
  await expect(page.getByRole('button',{name:'Выбрать проект'})).toContainText('Новая история');await expect(page.getByText('Пока нет сохраненных разговоров',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'План на неделю'})).toHaveCount(0);
 });
+
+test('conversation displays the voice queue and opens the global archive',async({page})=>{
+ await setupStudio(page,{view:'conversation',queue:true,nextRun:1794549600});
+ const summary=page.getByRole('button',{name:'Открыть архив всех проектов'});
+ await expect(summary).toContainText('Следующая проверка');
+ await expect(summary).toContainText('Голосовых в очереди2');
+ await summary.click();
+ await expect(page.getByRole('heading',{name:'Архив всех проектов'})).toBeVisible();
+});

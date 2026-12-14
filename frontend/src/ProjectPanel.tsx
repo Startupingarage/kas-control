@@ -9,6 +9,22 @@ import droidLogo from '../../assets/kas-control.png';
 type ArchiveState=NonNullable<Overview['project_status']>['archive'];
 type View='archive'|'conversation'|'history';
 
+function ArchiveSummary({archive,disabled,onOpen}:{archive?:ArchiveState;disabled:boolean;onOpen:()=>void}){
+ const next=archive?.next_run_at;
+ const schedule=!archive?'Нет данных':archive.running?'Идет проверка':!archive.hourly?'Вручную':
+  next?new Date(next*1000).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'По расписанию';
+ return <button className="studio-summary" disabled={disabled} onClick={onOpen} aria-label="Открыть архив всех проектов">
+  <strong><Archive size={18}/>Архив<ArrowUpRight size={18}/></strong>
+  <span>{archive?.hourly&&!archive.running?'Следующая проверка':'Режим'}<b>{schedule}</b></span>
+  <span>Голосовых в очереди<b>{archive?.remaining??'—'}</b></span>
+ </button>;
+}
+
+const wave=Array.from({length:61},(_,n)=>{
+ const height=2+Math.abs(Math.sin(n*.29)*Math.cos(n*.72))*73*Math.sin(n*Math.PI/60);
+ return <path key={n} d={`M${n*6} ${80-height}v${2*height}`} opacity={.25+.75*Math.sin(n*Math.PI/60)} style={{animationDelay:-n*.14+'s'}}/>;
+});
+
 export function ProjectPanel({initial}:{initial:Overview}){
  const [state,setState]=useState(initial),[project,setProject]=useState(initial.current.project_id||initial.projects[0]?.id||'');
  const [phrase,setPhrase]=useState(initial.routes.find(r=>r.project_id===project)?.phrase||'');
@@ -54,7 +70,7 @@ export function ProjectPanel({initial}:{initial:Overview}){
  function chooseProject(p:Project){setProject(p.id);setPhrase(state.routes.find(r=>r.project_id===p.id)?.phrase||'');setHistory(null);setProjectPicker(false);setQuery('');if(view==='history')void run(async()=>setHistory(await call<Chat[]>('list_chats',p.id)),false);}
  function changeView(next:View){if(busy)return;setView(next);setError('');if(next==='history')void run(async()=>setHistory(await call<Chat[]>('list_chats',project)),false);}
  const open=()=>void run(()=>call('open_project',project));
- const tabs=[{id:'archive' as View,title:'Архив',icon:Archive},{id:'conversation' as View,title:'Разговор',icon:MessageSquare},{id:'history' as View,title:'История',icon:History}];
+ const tabs=[{id:'conversation' as View,title:'Разговор',icon:MessageSquare},{id:'history' as View,title:'История',icon:History},{id:'archive' as View,title:'Архив',icon:Archive}];
  return <div className="app studio-app" aria-busy={busy}>
   <aside className="project-sidebar" aria-label="Проекты">
    <div className="studio-brand"><img src={droidLogo} alt="Core Drone OS"/><span>Kas<span> / Control</span></span></div>
@@ -76,7 +92,15 @@ export function ProjectPanel({initial}:{initial:Overview}){
   <main className="studio-main" ref={mainRef}>
    {error&&<div className="studio-error" role="alert"><span>{error}</span><button aria-label="Скрыть ошибку" onClick={()=>setError('')}><X size={16}/></button></div>}
    {view==='archive'&&<ArchivePanel archive={status?.archive} project={project} projects={state.projects} busy={busy} run={archiveRun}/>}
-   {view==='conversation'&&<section className="conversation-scene" aria-label="Разговор с Касом"><div className="studio-eyebrow">Голосовое пространство</div><h1>{selected?.name||'Выберите проект'}</h1><p className="scene-intro">Новый разговор. Контекст вашего проекта.</p><div className="voice-stage"><span className="stage-mark"><AudioLines size={32}/></span><div><h2>{stageTitle}</h2><p>{state.current.phase==='active'?'Сейчас разговор в проекте «'+(activeProject||'текущий')+'».':!route?'Назначьте фразу в поле ниже.':!state.router_ready||stale?'Проверьте связь и обновите состояние.':'Каждый запуск открывает новый подготовленный чат.'}</p></div><div className="stage-actions"><button className="studio-primary" aria-label="Открыть новый разговор" disabled={!ready} onClick={open}><Mic size={17}/>Новый разговор</button><span>{status?.prepared[project]??0} чатов в запасе</span>{state.current.phase==='active'&&state.current.project_id===project&&<button type="button" className="studio-text" disabled={!ready} onClick={()=>void run(()=>call('reconnect_project',project))}>Восстановить разговор</button>}</div></div><form className="scene-command" onSubmit={e=>{e.preventDefault();void run(()=>call('save_project_command',project,phrase));}}><label htmlFor="project-command">Команда колонки</label><p>Произнесите фразу после «Алиса» или «Яндекс».</p><div><input id="project-command" aria-label="Фраза вызова" value={phrase} maxLength={200} disabled={busy} onChange={e=>setPhrase(e.target.value)} placeholder="Например, готовка"/><button className="studio-secondary" aria-label="Сохранить команду" disabled={busy||stale||!phrase.trim()||phrase===route?.phrase}><Check size={15}/>Сохранить</button>{route&&<button className="studio-text" type="button" aria-label="Убрать команду" disabled={busy||stale} onClick={()=>void run(()=>call('remove_project_command',project))}>Убрать</button>}</div></form><div className="scene-common"><span>Общие команды</span><code>открой чат</code><span>·</span><code>закрой чат</code></div></section>}
+   {view==='conversation'&&<section className="conversation-scene" aria-label="Разговор с Касом"><h1>{selected?.name||'Выберите проект'}</h1>
+    <div className="voice-stage">
+     <svg className="studio-wave" data-active={state.current.phase==='active'&&!stale} viewBox="-2 0 364 160" aria-hidden="true" stroke="currentColor" strokeWidth="3" strokeLinecap="round">{wave}</svg>
+     <div><div className="studio-eyebrow">Голосовой сеанс</div><h2>{stageTitle}</h2><p>{state.current.phase==='active'?'Сейчас разговор в проекте «'+(activeProject||'текущий')+'».':!route?'Назначьте фразу в поле ниже.':!state.router_ready||stale?'Проверьте связь и обновите состояние.':'Алиса, '+route.phrase}</p></div><div className="stage-actions"><button className="studio-primary" aria-label="Открыть новый разговор" disabled={!ready} onClick={open}><Mic size={17}/>Новый разговор</button><span>{status?.prepared[project]??0} чатов в запасе</span>{state.current.phase==='active'&&state.current.project_id===project&&<button type="button" className="studio-text" disabled={!ready} onClick={()=>void run(()=>call('reconnect_project',project))}>Восстановить разговор</button>}</div></div>
+    <div className="studio-cards">
+     <form className="scene-command" onSubmit={e=>{e.preventDefault();void run(()=>call('save_project_command',project,phrase));}}><label htmlFor="project-command">Команда колонки</label><p>Произнесите фразу после «Алиса» или «Яндекс».</p><div><input id="project-command" aria-label="Фраза вызова" value={phrase} maxLength={200} disabled={busy} onChange={e=>setPhrase(e.target.value)} placeholder="Например, готовка"/><button className="studio-secondary" aria-label="Сохранить команду" disabled={busy||stale||!phrase.trim()||phrase===route?.phrase}><Check size={15}/>Сохранить</button>{route&&<button className="studio-text" type="button" aria-label="Убрать команду" disabled={busy||stale} onClick={()=>void run(()=>call('remove_project_command',project))}>Убрать</button>}</div></form>
+     <ArchiveSummary archive={status?.archive} disabled={busy} onOpen={()=>changeView('archive')}/>
+    </div>
+    <div className="scene-common"><span>Общие команды</span><code>открой чат</code><span>·</span><code>закрой чат</code></div></section>}
    {view==='history'&&<section className="history-scene" aria-label="История проекта"><div className="studio-eyebrow">Ваши разговоры</div><div className="scene-heading"><div><h1>История проекта</h1><p>{selected?.name}. Открытие в ChatGPT не переключает колонку.</p></div><button className="studio-secondary" disabled={busy} aria-label="Обновить историю" onClick={()=>void run(async()=>setHistory(await call<Chat[]>('list_chats',project)),false)}><RefreshCw size={15}/>Обновить</button></div><div className="history-ledger">{history?.filter(c=>!!c.conversation_id&&!c.draft).map(c=><button key={c.key} disabled={busy} onClick={()=>void run(()=>call('open_in_chatgpt',project,c.key),false)}><MessageSquare size={17}/><span>{c.title}</span><ArrowUpRight size={16}/></button>)}{history&&!history.some(c=>c.conversation_id&&!c.draft)&&<div className="studio-empty"><History size={28}/><h2>Пока нет сохраненных разговоров</h2><p>Разговоры выбранного проекта появятся здесь.</p></div>}{history===null&&!error&&<p className="studio-muted">Загружаем историю…</p>}</div></section>}
    <details className="support-tools">
     <summary>Диагностика и версия</summary>

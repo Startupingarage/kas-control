@@ -89,6 +89,49 @@ class PriorityTests(__import__("unittest").TestCase):
         report=json.loads((self.root/'status.json').read_text(encoding='utf-8'))
         self.assertEqual(report['forbidden_sources'],7)
 
+    def test_scheduled_probes_precede_ordinary_work_and_share_browser_budget(self):
+        ids=['repeated','first','second','third']
+        self.stage_sources(ids,staged=())
+        monitor=QueueMonitor(self.root/'observations.json')
+        monitor.items={cid:{'state':'forbidden','retry_at':1} for cid in ids}
+        monitor.items['repeated'].update(forbidden_rechecked=True,retry_at=0)
+        monitor.report(self.identities)
+        self.cloud.scheduled=True
+        self.cloud.controller=self.controller
+        events=[]
+        def read(cid,*,probe=False):
+            self.assertTrue(probe)
+            events.append(cid)
+            return self.cloud.docs[cid]
+        def batch(*args,**kwargs):
+            events.append('ordinary')
+            saved=QueueMonitor(monitor.path)
+            self.assertEqual(saved.items['first']['state'],'waiting')
+            return {'copied':0,'checked':0,'pending':int(events.count('ordinary')==1)}
+        with patch.object(self.cloud,'read',side_effect=read), \
+             patch('archive_profile.import_archive_login'), \
+             patch('ordinary_archive.batch',side_effect=batch), \
+             patch('archive_desktop.time.sleep',side_effect=AssertionError('unexpected wait')):
+            self.assertTrue(prepare_with_retry(self.root,self.controller,cloud=self.cloud))
+            run(Mock(),self.root,once=True,cloud=self.cloud)
+        self.assertEqual(events,['first','second','ordinary','ordinary'])
+        self.assertEqual(json.loads((self.root/'status.json').read_text())['forbidden_reads'],2)
+        self.assertFalse(self.cloud.deleted)
+
+    def test_scheduled_probe_with_pending_voice_keeps_uncertain_job_intact(self):
+        worker=self.stage_sources(['uncertain','pending'])
+        original={**worker.job('uncertain'),'state':'submitting'}
+        worker.save('uncertain',original)
+        monitor=QueueMonitor(self.root/'observations.json')
+        monitor.items={'uncertain':{'state':'forbidden','retry_at':0}}
+        monitor.report(self.identities)
+        self.cloud.scheduled=True
+        with patch.object(self.cloud,'read',return_value=self.cloud.docs['uncertain']) as read:
+            self.assertTrue(prepare_with_retry(self.root,self.controller,cloud=self.cloud))
+        read.assert_called_once_with('uncertain',probe=True)
+        self.assertEqual(worker.job('uncertain'),original)
+        self.assertFalse(self.cloud.deleted)
+
     def test_preflight_probes_only_two_forbidden_sources_before_finishing(self):
         ids=['first','second','third','fourth']
         self.stage_sources(ids,staged=())

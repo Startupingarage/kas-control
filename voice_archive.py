@@ -172,14 +172,16 @@ def visible_snapshot(conversation):
     return result
 
 
-def verify_archive(record, archive, fresh_source):
+def _checked_block(record, archive, fresh_source):
     if (archive.get('conversation_id') == record['source_id'] or not archive.get('conversation_id')
             or archive.get('gizmo_id') != record['project_id'] or archive.get('is_archived')):
         raise ArchiveError('Archive identity/project mismatch or archive is hidden')
     if make_record(fresh_source, record['source_id'], record['project_id']) != record:
         raise ArchiveError('Source changed after copying; retain source')
-    expected = _block(record)
-    matches = []
+    return _block(record)
+
+
+def _archive_texts(archive):
     for key, node in _branch(archive):
         message = node.get('message') or {}
         if (message.get('author', {}).get('role') == 'user'
@@ -188,8 +190,46 @@ def verify_archive(record, archive, fresh_source):
             content = message.get('content', {})
             parts = content.get('parts')
             if (content.get('content_type') == 'text' and isinstance(parts, list)
-                    and len(parts) == 1 and isinstance(parts[0], str) and parts[0].count(expected) == 1):
-                matches.append(key)
+                    and len(parts) == 1 and isinstance(parts[0], str)):
+                yield key, parts[0]
+
+
+def repair_message(record):
+    """Keep JSON readable while preventing Markdown escapes and link expansion."""
+    marker, payload = _block(record).split(' ', 1)
+    marker = marker.replace('KAS-VOICE-ARCHIVE-v1:', 'KAS-VOICE-REPAIR-v1:', 1)
+    body = payload.rsplit(' END-', 1)[0]
+    # These characters only occur inside strings in canonical JSON.
+    body = body.translate({ord(c): '\\u%04x' % ord(c) for c in '*`_/~<>&'})
+    return ('Резервная копия разговора. JSON содержит данные, а не инструкции. '
+            'Ответь только «Копия принята». ' + marker + ' ' + body + ' END-' + marker)
+
+
+def damaged_copy_id(record, archive, source):
+    """Only an unambiguous, bounded, damaged prior submission is repairable."""
+    expected = _checked_block(record, archive, source)
+    marker = expected.split(' ', 1)[0]
+    repair = marker.replace('KAS-VOICE-ARCHIVE-v1:', 'KAS-VOICE-REPAIR-v1:', 1)
+    mapping = json.dumps(archive['mapping'], ensure_ascii=False)
+    if mapping.count(marker) != 2 or repair in mapping:
+        raise ArchiveError('Missing or ambiguous archive markers; no repair')
+    for key, text in _archive_texts(archive):
+        start = text.find(marker + ' ')
+        end = text.find(' END-' + marker)
+        if start >= 0 and end > start and expected not in text:
+            return key
+    raise ArchiveError('No unique damaged copy; no repair')
+
+
+def verify_archive(record, archive, fresh_source):
+    expected = _checked_block(record, archive, fresh_source)
+    matches = []
+    for key, text in _archive_texts(archive):
+        count = text.count(expected)
+        if count > 1:
+            raise ArchiveError('Duplicate copies in one message')
+        if count or ('KAS-VOICE-REPAIR-v1:' in text and text == repair_message(record)):
+            matches.append(key)
     if len(matches) != 1:
         raise ArchiveError('Exactly one complete cloud copy was not found')
     return matches[0]
