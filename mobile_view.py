@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from typing import NamedTuple
 
 from live_dialogue import DialogueFeed
 
@@ -143,19 +144,57 @@ def find_adb():
     return shutil.which('adb.exe') or shutil.which('adb')
 
 
-def phone_serial(devices, model):
-    # Never select the TV box or assume the first adb serial is a phone.
+class Phone(NamedTuple):
+    model: str
+    target: tuple
+    network: bool
+
+
+def phones(devices, model=None):
+    """Filter the host inventory before sending any command to a device."""
     matches = []
     for line in devices.splitlines():
         fields = line.split()
-        if len(fields) < 3 or fields[1] != 'device' or 'emulator-' in fields[0]:
+        if len(fields) < 3 or fields[1] != 'device':
             continue
-        if re.search(r'(?:mitv|androidtv|afmu|tuvio|google_tv|bravia|smarttv)', line, re.I):
+        serial = fields[0]
+        if serial.startswith(('emulator-', '127.', 'localhost:', '[::1]:', '????')):
             continue
-        if any(f.replace('_', '-').casefold() == ('model:' + model).replace('_', '-').casefold()
-               for f in fields[2:]):
-            matches.append(fields[0])
-    return matches[0] if len(matches) == 1 else None
+        traits = dict(f.split(':', 1) for f in fields[2:] if ':' in f)
+        name = traits.get('model', '')
+        if not re.fullmatch(r'[\w.-]{1,80}', name) or name.casefold() == 'unknown':
+            continue
+        if re.search(r'mitv|android[_-]?tv|afmu|tuvio|google[_-]?tv|bravia|smart[_-]?tv|'
+                     r'fire[_-]?tv|chromecast|shield[_-]?android|sdk_gphone|(?:^|[:_-])tv(?:$|[ _-])',
+                     ' '.join(fields[2:]), re.I):
+            continue
+        if model and name.replace('_', '-').casefold() != model.replace('_', '-').casefold():
+            continue
+        # A transport id expires when the phone disconnects, even if a new
+        # device later takes its Wi-Fi address.
+        tid = traits.get('transport_id', '')
+        target = ('-t', tid) if re.fullmatch('[1-9][0-9]*', tid) else ('-s', serial)
+        network = bool(re.search(r':\d+$|_adb-tls-connect', serial))
+        matches.append(Phone(name, target, network))
+    return matches
+
+
+def select_phone(candidates):
+    # Let the owner identify the handset without exposing its serial number.
+    for i, phone in enumerate(candidates, 1):
+        connection = 'Wi-Fi' if phone.network else 'USB'
+        label = f'{phone.model}  ·  {connection}'
+        prompt = f'Открыть просмотр на этом телефоне?\n\n{label}'
+        if i == len(candidates):
+            return phone if message(prompt, True) else None
+        prompt += f'\n\nУстройство {i} из {len(candidates)}. Нажмите «Нет», чтобы перейти к следующему.'
+        # Yes / No / Cancel, default No.
+        answer = ctypes.windll.user32.MessageBoxW(None, prompt, TITLE, 0x10123)
+        if answer == 6:
+            return phone
+        if answer != 7:
+            break
+    return None
 
 
 @contextlib.contextmanager
@@ -184,7 +223,7 @@ def approve(number):
                    'показывать живые реплики со Станции до отключения?', True)
 
 
-def launch(model):
+def launch(model=None):
     adb = find_adb()
     if not adb:
         return 'Не найден ADB. Установите Android SDK Platform Tools на этот компьютер.'
@@ -194,14 +233,24 @@ def launch(model):
                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
                               encoding='utf-8', errors='replace').stdout
 
-    serial = phone_serial(execute('devices', '-l'), model)
-    if not serial:
-        return (f'Нужен один подключенный телефон {model}.\n\nРазблокируйте телефон, включите '
-                'отладку по USB и подтвердите доверие к этому ПК. Затем снова запустите «Кас — Android». '
-                'Также подходит уже сопряженный телефон с беспроводной отладкой.')
+    inventory = execute('devices', '-l')
+    candidates = phones(inventory, model)
+    if not candidates:
+        hint = 'Подтвердите доверие к этому ПК на разблокированном телефоне.' if re.search(
+            r'^\S+\s+unauthorized\b', inventory, re.M) else (
+            'Подключите телефон кабелем для передачи данных, включите отладку по USB и подтвердите доверие к ПК. '
+            'Также подойдет подключение через беспроводную отладку.')
+        return ('Телефон не найден.' if not model else f'Телефон {model} не найден.') + '\n\n' + hint
+    if len({(p.model.casefold(), p.network) for p in candidates}) < len(candidates):
+        return 'Подключены одинаковые устройства. Оставьте только нужный телефон и повторите поиск.'
+    if model and len(candidates) != 1:
+        return 'Подключено несколько устройств той же модели. Запустите программу без параметров для выбора.'
+    selected = candidates[0] if model else select_phone(candidates)
+    if not selected:
+        return None
 
     def run(*args):
-        return execute('-s', serial, *args)
+        return execute(*selected.target, *args)
 
     feed = DialogueFeed()
     try:
@@ -221,17 +270,18 @@ def main():
     if '--smoke' in sys.argv:
         files = resources(ROOT)
         return 0 if find_adb() and len(files) >= 5 else 1
-    if len(sys.argv) != 2 or not re.fullmatch(r'[\w.-]{1,80}', sys.argv[1]):
-        message('Укажите модель телефона из поля model в adb devices -l первым аргументом ярлыка.')
+    if len(sys.argv) > 2 or (len(sys.argv) == 2 and not re.fullmatch(r'[\w.-]{1,80}', sys.argv[1])):
+        message('Для автоматического поиска телефона запустите программу без параметров.')
         return 1
-    try:
-        error = launch(sys.argv[1])
-    except (OSError, subprocess.SubprocessError):
-        error = 'Не удалось открыть диалог. Проверьте подключение телефона и повторите запуск.'
-    if error:
-        message(error)
-        return 1
-    return 0
+    while True:
+        try:
+            error = launch(sys.argv[1] if len(sys.argv) == 2 else None)
+        except (OSError, subprocess.SubprocessError):
+            error = 'Не удалось открыть диалог. Проверьте подключение телефона и повторите запуск.'
+        if not error:
+            return 0
+        if ctypes.windll.user32.MessageBoxW(None, error, TITLE, 0x10035) != 4:  # Retry / Cancel
+            return 1
 
 
 if __name__ == '__main__':
