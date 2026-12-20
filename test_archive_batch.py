@@ -189,6 +189,53 @@ class BatchTests(unittest.TestCase):
         a=patch('archive_desktop.ArchiveCloud',return_value=self.cloud);a.start();self.addCleanup(a.stop)
         b=patch('archive_desktop.read_closed_state',side_effect=lambda *args:(self.identities,self.status,self.routes));b.start();self.addCleanup(b.stop)
 
+    def test_scheduled_and_manual_share_deadline_across_browser_start(self):
+        import archive_desktop as desktop
+        from types import SimpleNamespace
+        for scheduled,budget in ((True,1800),(False,360)):
+            args=SimpleNamespace(once=True,scheduled=scheduled,owner_pid=None)
+            view=Mock()
+            view.start.side_effect=lambda callback,**kw:callback()
+            forms=SimpleNamespace(BrowserView=SimpleNamespace(BrowserForm=object))
+            with patch.dict('sys.modules',{'webview':view,'webview.platforms':SimpleNamespace(winforms=forms)}), \
+                 patch.object(desktop,'Controller'),patch.object(desktop,'run') as browser, \
+                 patch.object(desktop,'prepare_with_retry',return_value=True) as prepare, \
+                 patch.object(desktop.time,'monotonic',side_effect=[100,200]):
+                desktop._run_locked(self.root,args)
+                self.assertEqual(prepare.call_args.kwargs['deadline'],100+budget)
+                self.assertEqual(browser.call_args.kwargs['deadline'],100+budget)
+
+    def test_scheduled_early_stop_survives_startup(self):
+        import archive_desktop as desktop
+        (self.root/'stop').touch()
+        with patch.object(desktop,'Controller') as controller:
+            desktop._run_locked(self.root,Mock(scheduled=True,owner_pid=None))
+            controller.assert_not_called()
+        self.assertTrue((self.root/'stop').exists())
+        self.assertEqual(json.loads((self.root/'status.json').read_text())['note'],'stopped')
+
+    def test_heartbeat_during_wait_preserves_progress_and_final_status(self):
+        import archive_desktop as desktop
+        path=self.root/'status.json'
+        done=Mock()
+        with patch.object(desktop.time,'time',return_value=100) as clock:
+            desktop.write_status(self.root,dict(note='waiting_rate_limit',ordinary={'copied':3}))
+            def wait(seconds):
+                report=json.loads(path.read_text())
+                self.assertLessEqual(clock.return_value-report['heartbeat_at']+seconds,60)
+                self.assertEqual(report['note'],'waiting_rate_limit')
+                self.assertEqual(report['ordinary'],{'copied':3})
+                clock.return_value+=seconds
+                return clock.return_value>400
+            done.wait.side_effect=wait
+            with patch.object(desktop,'atomic_json',side_effect=OSError):
+                desktop.refresh_heartbeat(self.root)
+            desktop.heartbeat_loop(self.root,done)
+            final=dict(completed_at=500,note='error',error={'type':'TimeoutError'})
+            desktop.write_status(self.root,final)
+            desktop.refresh_heartbeat(self.root)
+            self.assertEqual(json.loads(path.read_text()),final)
+
     def test_no_sources_does_not_need_a_browser(self):
         self.identities=[]
         self.assertFalse(prepare_batch(self.root,self.controller))

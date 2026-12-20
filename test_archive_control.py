@@ -44,7 +44,10 @@ class ArchiveControlTests(unittest.TestCase):
              patch('archive_control.subprocess.Popen') as popen:
             child=popen.return_value;child.poll.return_value=None
             child.wait.side_effect=subprocess.TimeoutExpired('worker',15)
-            control=ArchiveControl();control._start()
+            control=ArchiveControl();control.start(wait_for_start=True,scheduled=True)
+            self.assertIn('--scheduled',popen.call_args.args[0])
+            control.start()
+            popen.assert_called_once()
             self.assertTrue(control.running)
             child.wait.assert_called_once_with(timeout=15)
             child.terminate.assert_not_called();child.kill.assert_not_called()
@@ -61,6 +64,7 @@ class ArchiveControlTests(unittest.TestCase):
             popen.return_value.wait.side_effect=wait
             try:
                 ArchiveControl().start()
+                self.assertNotIn("--scheduled",popen.call_args.args[0])
                 self.assertTrue(waiting.wait(.5));self.assertEqual(timer_status()['automatic_error'],'')
             finally:allow_exit.set()
             deadline=time.monotonic()+2

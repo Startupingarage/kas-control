@@ -1,0 +1,99 @@
+--- a/engines/native/native/voice_call.hpp
++++ b/engines/native/native/voice_call.hpp
+@@ -5,2 +5,3 @@
+ #include "alsa.hpp"
++#include "live_dialogue.hpp"
+ #include "playout.hpp"
+@@ -175,2 +176,3 @@
+                         probe_caption+=delta["v"].get<std::string>();
++                    if(!options.probe)dialogue.feed(delta);
+                     probe_reply_match=probe_caption.find(options.expected_reply)!=std::string::npos;
+@@ -251,2 +253,3 @@
+ public:
++    LiveDialogue dialogue;
+     explicit VoiceCall(CallOptions settings):options(std::move(settings)){
+--- a/engines/native/native/daemon.hpp
++++ b/engines/native/native/daemon.hpp
+@@ -130,2 +130,18 @@
+     }
++    json dialogue(const std::string &after){
++        std::shared_ptr<VoiceCall> active;
++        std::string session;
++        {
++            std::lock_guard<std::mutex> lock(mutex);
++            if(phase!="active"||!call||ending||stopping)
++                return {{"phase",phase=="connecting"?"connecting":"idle"},{"messages",json::array()}};
++            active=call;
++            session=std::to_string(getpid())+"."+std::to_string(calls);
++        }
++        auto data=active->dialogue.snapshot(session,after);
++        std::lock_guard<std::mutex> lock(mutex);
++        if(call!=active||phase!="active"||ending||stopping)
++            return {{"phase","idle"},{"messages",json::array()}};
++        return data;
++    }
+     json status(){
+@@ -144,3 +160,3 @@
+         info["settings_revision"]=Settings::revision(preferences);
+-        info["features"]=json::array({"prepare_chats_v1"});
++        info["features"]=json::array({"prepare_chats_v1","live_dialogue_v1"});
+         for(auto &chat:preferences["chats"]){chat.erase("conversation_id");chat.erase("parent_message_id");chat.erase("voice_session_id");chat.erase("account_id");}
+@@ -182,3 +198,4 @@
+     void serve(){
+-        ControlServer server(18080,state,[this]{return status();},[this](const json &request){return submit(request);});
++        ControlServer server(18080,state,[this]{return status();},[this](const json &request){return submit(request);},
++            [this](const std::string &after){return dialogue(after);});
+         server.run();
+--- a/engines/native/native/http_server.hpp
++++ b/engines/native/native/http_server.hpp
+@@ -32,2 +32,3 @@
+     std::function<json()> status;
++    std::function<json(const std::string &)> dialogue;
+     std::function<json(const json &)> command;
+@@ -89,2 +90,11 @@
+         if(!secret_equal(key,auth["key"].get<std::string>())){reply(fd,401,"{}");return;}
++        if(method=="GET"&&path=="/api/dialogue"){
++            sockaddr_in peer{};socklen_t n=sizeof(peer);
++            if(getpeername(fd,reinterpret_cast<sockaddr *>(&peer),&n)!=0||
++               peer.sin_addr.s_addr!=htonl(INADDR_LOOPBACK)||local.sin_addr.s_addr!=htonl(INADDR_LOOPBACK)||
++               headers["x-standalone-key"].empty()||headers.count("origin")){
++                reply(fd,403,"{}");return;
++            }
++            reply(fd,200,dialogue(headers["x-dialogue-after"]).dump());return;
++        }
+         if(method=="GET"&&path=="/api/status"){reply(fd,200,status().dump());return;}
+@@ -94,4 +104,5 @@
+ public:
+-    ControlServer(unsigned short number,const fs::path &state,std::function<json()> get,std::function<json(const json &)> act)
+-        :port(number),status(std::move(get)),command(std::move(act)){
++    ControlServer(unsigned short number,const fs::path &state,std::function<json()> get,std::function<json(const json &)> act,
++                  std::function<json(const std::string &)> read_dialogue)
++        :port(number),status(std::move(get)),dialogue(std::move(read_dialogue)),command(std::move(act)){
+         auto file=state/"ui-auth.json";
+@@ -117,3 +128,3 @@
+
+-inline json control_request(const fs::path &state,const json &body){
++inline json control_request(const fs::path &state,const json &body,const std::string *after=nullptr){
+     auto key=read_json(state/"ui-auth.json")["key"].get<std::string>();
+@@ -122,3 +133,5 @@
+     headers=curl_slist_append(headers,("X-Standalone-Key: "+key).c_str());headers=curl_slist_append(headers,"Content-Type: application/json");
+-    curl_easy_setopt(curl,CURLOPT_URL,body.empty()?"http://127.0.0.1:18080/api/status":"http://127.0.0.1:18080/api/command");
++    if(after&&!after->empty()&&after->size()<64&&after->find_first_not_of("0123456789.")==std::string::npos)
++        headers=curl_slist_append(headers,("X-Dialogue-After: "+*after).c_str());
++    curl_easy_setopt(curl,CURLOPT_URL,after?"http://127.0.0.1:18080/api/dialogue":body.empty()?"http://127.0.0.1:18080/api/status":"http://127.0.0.1:18080/api/command");
+     curl_easy_setopt(curl,CURLOPT_PROXY,"");
+--- a/engines/native/native/main.cpp
++++ b/engines/native/native/main.cpp
+@@ -57,2 +57,12 @@
+         }
++        if(action=="watch-dialogue"){
++            std::string after;
++            while(!stopping&&std::cout){
++                auto frame=control_request(state,json::object(),&after);
++                after=frame.value("cursor",std::string());
++                if(!(std::cout<<frame.dump()<<std::endl))break;
++                std::this_thread::sleep_for(std::chrono::milliseconds(after.empty()?1200:350));
++            }
++            return 0;
++        }
+         if(action=="status"){

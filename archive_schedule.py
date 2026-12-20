@@ -85,7 +85,7 @@ class AppArchiveTimer:
             # Missed runs collapse to one attempt; never replay a backlog on startup.
             self.next_run_at=time.time()+self.interval
             try:
-                if enabled():self.archive.start(wait_for_start=True)
+                if enabled():self.archive.start(wait_for_start=True,scheduled=True)
                 self.last_error=''
             except Exception as error:self.last_error=str(error)[:200]
             self._publish_error()

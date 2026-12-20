@@ -1,4 +1,5 @@
 import {call,type Overview,type Project} from './api';
+import {TactileOdometer} from './tactile/TactileOdometer';
 import {ChevronDown,LoaderCircle,Play,Square,Clock3,AlertCircle} from 'lucide-react';
 
 type ArchiveState=NonNullable<Overview['project_status']>['archive'];
@@ -13,7 +14,7 @@ function explain(detail:string){
  if(detail.includes('Single message too large'))return 'Сообщение слишком большое для одной копии. Исходный чат не удален.';
  return 'Не удалось завершить сохранение. Исходный чат не удален; причину можно посмотреть в подробностях.';
 }
-export function ArchivePanel({archive,projects,busy,run}:{archive:ArchiveState|undefined;project:string;projects:Project[];busy:boolean;run:(job:()=>Promise<unknown>,reload?:boolean)=>Promise<void>}){
+export function ArchivePanel({archive,projects,busy,run,finish='graphite'}:{archive:ArchiveState|undefined;project:string;projects:Project[];busy:boolean;run:(job:()=>Promise<unknown>,reload?:boolean)=>Promise<void>;finish?:'graphite'|'aluminium'}){
  const running=!!archive?.running,note=archive?.note||'';
  const errors=[...new Map((archive?.ordinary?.errors||[]).map(e=>[(e.project_id||'')+':'+(e.source_id||''),e])).values()];
  const queue=archive?.items?.filter(i=>i.state!=='deleted')||[];
@@ -26,9 +27,11 @@ export function ArchivePanel({archive,projects,busy,run}:{archive:ArchiveState|u
  const state=running?voiceWait?'Ждем завершения разговора':rateWait?'Ждем разрешения ChatGPT':'Сохраняем чаты…':rateWait?'Нужна повторная проверка':incomplete?'Сохранено не все':archive?.hourly?'Автосохранение включено':'Сохранение вручную';
  const current=archive?.ordinary?.current;
  const retry=running?'Архиватор выдерживает паузу перед следующей проверкой.':archive?.hourly?'Повторная проверка пройдет автоматически при следующем автоматическом запуске, пока Kas Control работает в трее.':'Подождите несколько минут и нажмите «Архивировать все проекты».';
+ const copiedCount=(archive?.voice_copied??0)+(archive?.ordinary?.copied??0);
+ const odoFinish=finish==='aluminium'?'bone':'ink';
  return <section className="archive-workbench" aria-label="Архив всех проектов">
   <header className="workbench-heading"><div><div className="studio-eyebrow">Резервные копии</div><h1>Архив всех проектов</h1><p>Один запуск проверяет все проекты. Копии каждого проекта остаются в его собственном резервном чате.</p></div><div className={'workbench-state '+(incomplete?'attention':'')}>{running?<LoaderCircle className="spinning" size={15}/>:<i/>}<span>{state}</span></div></header>
-  <div className="archive-results"><div className="results-caption">{running?'Сохраняем сейчас · все проекты':'Результат последнего запуска · все проекты'}</div><div className="archive-metrics"><div><strong>{(archive?.voice_copied??0)+(archive?.ordinary?.copied??0)}</strong><span>Копий сохранено</span></div><div><strong>{archive?.remaining??'—'}</strong><span>Голосовых чатов ждут копии</span></div><div className={problems?'metric-attention':''}><strong>{problems}</strong><span>Чатов с препятствием</span></div></div></div>
+  <div className="archive-results"><div className="results-caption">{running?'Сохраняем сейчас · все проекты':'Результат последнего запуска · все проекты'}</div><div className="archive-metrics"><div><strong className="tactile-sr-metric">{copiedCount}</strong><span>Копий сохранено</span><TactileOdometer value={copiedCount} finish={odoFinish} size={28} digits={2}/></div><div><strong className="tactile-sr-metric">{archive?.remaining??'—'}</strong><span>Голосовых чатов ждут копии</span><TactileOdometer value={archive?.remaining} finish={odoFinish} size={28} digits={2}/></div><div className={problems?'metric-attention':''}><strong className="tactile-sr-metric">{problems}</strong><span>Чатов с препятствием</span><TactileOdometer value={problems} finish={odoFinish} size={28} digits={2} red={problems?'last':'none'}/></div></div></div>
   <div className="archive-toolbar"><div className="mode-setting"><span>Все проекты</span><div className="archive-modes" role="group" aria-label="Режим архивации"><button aria-pressed={!archive?.hourly} disabled={busy} onClick={()=>void run(()=>call('set_archive_mode','manual'))}>Вручную</button><button aria-label="Автоматически два раза в сутки" aria-pressed={!!archive?.hourly} disabled={busy} onClick={()=>void run(()=>call('set_archive_mode','twice_daily'))}><Clock3 size={14}/>Два раза в сутки</button></div></div><button className="studio-primary archive-run" disabled={busy} onClick={()=>void run(()=>call(running?'stop_archive':'start_archive'))}>{running?<Square size={13}/>:<Play size={13}/>}<span>{running?'Остановить архивирование':'Архивировать все проекты'}</span></button></div>
   {archive?.hourly&&archive.next_run_at&&<p className="archive-next-run">Следующая проверка: {new Date(archive.next_run_at*1000).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}. Пока Kas Control работает в трее.</p>}
   {running&&current&&<div className="archive-progress" role="status"><LoaderCircle size={16} className="spinning"/><span><strong>{current.title||'Обрабатываем разговор'}</strong><small>{projects.find(p=>p.id===current.project_id)?.name||''}</small></span><span>{labels[current.state||'']||'Проверяем копию'}</span></div>}

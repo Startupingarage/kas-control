@@ -19,6 +19,9 @@ START=0x8002
 STOP=0x8003
 EXIT=0x8004
 TRAY=0x8005
+DIALOGUE=0x8006
+DIALOGUE_LIGHT=0x8007
+DIALOGUE_SAVED=0x8008
 LRESULT=ctypes.c_ssize_t
 PROC=ctypes.WINFUNCTYPE(LRESULT,W.HWND,W.UINT,W.WPARAM,W.LPARAM)
 
@@ -71,39 +74,52 @@ class TrayHost:
         self.user=api();self.archive=ArchiveControl();self.timer=AppArchiveTimer(self.archive)
         self.ui=None;self.ui_lock=threading.Lock();self.test=test;self.exiting=False
         self.ui_title='Кас — пульт (проверка)' if test else 'Кас — пульт'
+        self.dialogue=None
+        self.dialogue_title='Кас — диалог (проверка)' if test else 'Кас — диалог'
         self.ready=threading.Event();self.error=''
 
-    def open_ui(self):
+    def open_ui(self,dialogue=False,finish='graphite'):
         with self.ui_lock:
             if self.exiting:return
-            if self.ui is not None and self.ui.poll() is None:
-                window=self.user.FindWindowW(None,self.ui_title)
+            child=self.dialogue if dialogue else self.ui
+            if child is not None and child.poll() is None:
+                window=self.user.FindWindowW(None,self.dialogue_title if dialogue else self.ui_title)
                 if window:self.user.ShowWindow(window,9);self.user.SetForegroundWindow(window)
                 return
             command=[sys.executable]
             if not getattr(sys,'frozen',False):command+=[str(Path(__file__).parent/'desktop.py')]
-            command+=['--ui-child']
-            if self.test:command+=['--demo','--ui-test']
+            command+=['--dialogue'] if dialogue else ['--ui-child']
+            if dialogue and finish:command+=['--finish',finish]
+            if self.test:
+                command+=['--ui-test']
+                if not dialogue:command+=['--demo']
             env=dict(os.environ,PYINSTALLER_RESET_ENVIRONMENT='1')
-            self.ui=subprocess.Popen(command,env=env,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            child=subprocess.Popen(command,env=env,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            if dialogue:self.dialogue=child
+            else:self.ui=child
 
     def exit(self):
         with self.ui_lock:
             if self.exiting:return
             self.exiting=True
         self.timer.stop();self.archive.stop()
-        if self.ui is not None and self.ui.poll() is None:
-            window=self.user.FindWindowW(None,self.ui_title)
+        for child,title in ((self.dialogue,self.dialogue_title),(self.ui,self.ui_title)):
+            if child is None or child.poll() is not None:continue
+            window=self.user.FindWindowW(None,title)
             if window:self.user.PostMessageW(window,0x10,0,0)
-            try:self.ui.wait(timeout=10)
+            try:child.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                subprocess.run(['taskkill.exe','/PID',str(self.ui.pid),'/T','/F'],capture_output=True,timeout=15,
+                subprocess.run(['taskkill.exe','/PID',str(child.pid),'/T','/F'],capture_output=True,timeout=15,
                                creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         self.user.PostMessageW(self.window,0x10,0,0)
 
     def dispatch(self,window,message,wparam,lparam):
         try:
             if message==OPEN:self.open_ui();return 1
+            if message in (DIALOGUE,DIALOGUE_LIGHT,DIALOGUE_SAVED):
+                if self.exiting:return 0
+                self.open_ui(True,{DIALOGUE:'graphite',DIALOGUE_LIGHT:'aluminium'}.get(message))
+                return 1
             if message==START:
                 with self.ui_lock:
                     if self.exiting:return 0
@@ -117,7 +133,7 @@ class TrayHost:
                 elif lparam==0x205:
                     point=W.POINT();self.user.GetCursorPos(ctypes.byref(point));self.user.SetForegroundWindow(window)
                     choice=self.user.TrackPopupMenu(self.menu,0x100|0x2,point.x,point.y,0,window,None)
-                    if choice:self.user.PostMessageW(window,{1:OPEN,2:START,3:EXIT}[choice],0,0)
+                    if choice:self.user.PostMessageW(window,{1:OPEN,2:START,3:EXIT,4:DIALOGUE_SAVED}[choice],0,0)
                 return 0
             if message==0x11:return 1
             if message==0x16 and wparam:
@@ -151,7 +167,7 @@ class TrayHost:
         shell=ctypes.WinDLL('shell32');shell.Shell_NotifyIconW.argtypes=[W.DWORD,ctypes.POINTER(NotifyData)]
         if not shell.Shell_NotifyIconW(0,ctypes.byref(self.data)):raise ctypes.WinError()
         self.menu=self.user.CreatePopupMenu()
-        for number,title in [(1,'Открыть Kas Control'),(2,'Архивировать сейчас'),(3,'Выйти')]:
+        for number,title in [(1,'Открыть Kas Control'),(4,'Окно диалога'),(2,'Архивировать сейчас'),(3,'Выйти')]:
             self.user.AppendMenuW(self.menu,0,number,title)
         self.instance.listen(lambda:self.user.PostMessageW(self.window,OPEN,0,0))
         self.timer.start();self.ready.set()

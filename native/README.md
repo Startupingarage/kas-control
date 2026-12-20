@@ -47,6 +47,21 @@ Unknown existing settings and all voice fields are retained. On an uncertain
 HTTP outcome the router reads back status and settings rather than retrying the
 POST. A process change invalidates confirmation.
 
+## Live dialogue
+
+`build-alisa-0.3.10.sh` applies `patches/live-dialogue.patch` after the project-slot patch and installs `live_dialogue.hpp`. The same patch applies to the older face-enabled source with `0001-hot-project-slots.patch` already applied and LF line endings. An existing packaged ARMhf release does not acquire these changes by updating the Windows app.
+
+The client advertises `live_dialogue_v1`. The Windows dialogue window owns one SSH connection running `alisa-standalone watch-dialogue STATE`. This read-only command uses the existing local authorization on the device. The new `GET /api/dialogue` endpoint requires a loopback peer, a loopback destination and the explicit client key. It rejects browser origins and cookie-only requests. No additional listener or forwarded port is needed.
+
+Each active call owns a bounded buffer of visible user and assistant messages from the existing voice data channel. The window receives snapshots of up to 24 messages, up to 4096 UTF-8 bytes per message. A matching cursor produces a heartbeat without messages. The snapshot contains local sequence numbers only. Closing the call drops the buffer. Do not copy dialogue frames into diagnostics, telemetry or archive jobs. The old face-enabled client can show its current assistant caption only.
+
+The standalone parser test requires a C++17 compiler and nlohmann/json headers.
+
+```sh
+c++ -std=c++17 -pthread -Inative native/tests/live_dialogue.cpp -o /tmp/kas-live-dialogue-test
+/tmp/kas-live-dialogue-test
+```
+
 ## Router and archive
 
 Project routing keeps eight blank loaded slots per configured project and
