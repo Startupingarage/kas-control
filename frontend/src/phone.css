@@ -1,0 +1,29 @@
+* {box-sizing:border-box}
+body {margin:0;background:var(--tui-face);font-synthesis:none}
+button {font:inherit;cursor:pointer}
+.kas-dialogue {
+  font-family:system-ui,sans-serif;
+  max-width:640px;
+  margin:auto;
+  padding:max(env(safe-area-inset-top),0px) max(env(safe-area-inset-right),12px)
+          max(env(safe-area-inset-bottom),0px) max(env(safe-area-inset-left),12px);
+}
+.kas-dialogue .leave {width:44px;height:44px}
+.phone-connect header span {font-size:12px;color:var(--tui-ink-2)}
+.phone-connect section {overflow:auto;padding:16px}
+.phone-connect section button {
+  margin-top:15px;
+  padding:0 20px;
+  min-height:48px;
+  font-size:15px;
+  font-weight:650;
+  background:linear-gradient(165deg,var(--tui-accent-hi),var(--tui-accent));
+  color:var(--tui-accent-ink);
+}
+.phone-connect section button:hover,.phone-connect section button:active {color:var(--tui-accent-ink)}
+.phone-connect h2 {font-variant-numeric:tabular-nums}
+@media (max-height:450px) {
+  .phone-connect .dialogue-empty>div {display:none}
+  .phone-connect section button {margin-top:4px}
+  .phone-connect .dialogue-empty p {max-width:380px}
+}

@@ -3,6 +3,7 @@ import {defineConfig} from 'vite';
 
 export default defineConfig({
   base:'./',
+  build:{rolldownOptions:{input:['index.html','phone.html']}},
   plugins:[{
     name:'tactile-notices',
     generateBundle(){

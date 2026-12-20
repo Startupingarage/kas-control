@@ -1,11 +1,11 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
-import {ArrowDown, AudioLines, Pin, PinOff, Radio, Unplug} from 'lucide-react';
+import {ArrowDown, AudioLines, LogOut, Pin, PinOff, Radio, Unplug} from 'lucide-react';
 import {call} from './api';
 import logo from '../../assets/kas-control.png';
 import './dialogue.css';
 
 type Line = {id:number;role:'assistant'|'user';text:string;clipped?:boolean};
-type Frame = {
+export type Frame = {
   phase:'starting'|'connecting'|'active'|'idle'|'offline';
   cursor?:string;session?:string;limited?:boolean;messages?:Line[];
 };
@@ -21,7 +21,8 @@ const empty = {
   active:['Слушаю','Здесь появятся ваши слова и ответ Каса.'],
 };
 
-export function Dialogue(){
+type Viewer = {read:(cursor:string)=>Promise<Frame>;leave:()=>void};
+export function Dialogue({viewer}:{viewer?:Viewer}={}){
   const [frame,setFrame]=useState<Frame>({phase:'starting'});
   const [pinned,setPinned]=useState(false),[pinError,setPinError]=useState(false);
   const [down,setDown]=useState(false);
@@ -34,7 +35,7 @@ export function Dialogue(){
     async function read(){
       let delay=350;
       try{
-        const next=await call<Frame>('dialogue_frame',cursor);
+        const next=await (viewer?viewer.read(cursor):call<Frame>('dialogue_frame',cursor));
         if(!active)return;
         if(next.phase!=='active')delay=950;
         if(!cursor || cursor!==next.cursor || next.phase!=='active'){
@@ -49,7 +50,7 @@ export function Dialogue(){
     }
     void read();
     return ()=>{active=false;clearTimeout(timer);};
-  },[]);
+  },[viewer]);
   function scrollDown(){
     following.current=true;setDown(false);
     if(log.current)log.current.scrollTop=log.current.scrollHeight;
@@ -67,9 +68,11 @@ export function Dialogue(){
     <header>
       <img src={logo} alt=""/>
       <div><h1>Кас</h1><span role="status"><i/>{labels[frame.phase]}</span></div>
-      <button onClick={()=>void pin()} aria-label="Поверх окон" title="Поверх окон" aria-pressed={pinned}>
+      {viewer?<button className="leave" onClick={viewer.leave} aria-label="Закрыть просмотр" title="Закрыть просмотр">
+        <LogOut size={19}/>
+      </button>:<button onClick={()=>void pin()} aria-label="Поверх окон" title="Поверх окон" aria-pressed={pinned}>
         {pinned?<PinOff size={17}/>:<Pin size={17}/>}
-      </button>
+      </button>}
     </header>
     {pinError&&<div role="alert">Не удалось закрепить окно</div>}
     {frame.limited&&<aside>Старая версия на Станции. Доступны только текущие субтитры Каса.</aside>}
