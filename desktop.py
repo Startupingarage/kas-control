@@ -7,10 +7,19 @@ from pathlib import Path
 import sys
 import threading
 import time
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from backend import ControlError
 from management import Manager
 from archive_control import ArchiveControl
+
+def finish_path():
+    return Path(os.environ.get('LOCALAPPDATA',Path.home()))/'KasControl'/'ui-finish.txt'
+
+def saved_finish():
+    try:
+        if finish_path().read_text(encoding='ascii')=='aluminium':return 'aluminium'
+    except (OSError,ValueError):pass
+    return 'graphite'
 
 def same_page(actual,expected):
     try:
@@ -21,12 +30,15 @@ def same_page(actual,expected):
     except ValueError:return False
 
 class StaticUI:
-    def __init__(self,root,demo=False):self.root=Path(root).resolve();self.demo=demo
+    def __init__(self,root,demo=False,dialogue=None):
+        self.root=Path(root).resolve();self.demo=demo;self.dialogue=dialogue
     def __call__(self,environ,start_response):
         method=environ.get('REQUEST_METHOD','GET')
         if method not in ('GET','HEAD'):
             start_response('405 Method Not Allowed',[('Content-Type','text/plain')]);return [b'Method not allowed']
         path=unquote(environ.get('PATH_INFO','/'))
+        if self.dialogue and path in ('/','/index.html') and not environ.get('QUERY_STRING'):
+            start_response('302 Found',[('Location','/?view=dialogue&finish='+self.dialogue)]);return [b'']
         if self.demo and path in ('/','/index.html') and 'demo=1' not in environ.get('QUERY_STRING',''):
             start_response('302 Found',[('Location','/?demo=1')]);return [b'']
         try:
@@ -41,6 +53,30 @@ class StaticUI:
         start_response('200 OK',headers)
         return [b'' if method=='HEAD' else data]
 
+class DialogueBridge:
+    def __init__(self):
+        from live_dialogue import DialogueFeed
+        self._feed=DialogueFeed()
+        self._window=None
+
+    def _allowed(self):
+        window=self._window
+        url=window.get_current_url() if window else ''
+        return (window and same_page(url,window._server.address)
+                and parse_qs(urlsplit(url).query).get('view')==['dialogue'])
+
+    def dialogue_pin(self,value):
+        if not self._allowed() or value not in ('on','off'):
+            return {'ok':False,'error':'Не удалось закрепить окно.'}
+        self._window.on_top=value=='on'
+        return {'ok':True,'data':self._window.on_top}
+
+    def dialogue_frame(self,after=''):
+        if not self._allowed():
+            return {'ok':False,'error':'Доступ разрешен только из окна диалога.'}
+        return {'ok':True,'data':self._feed.snapshot(after)}
+
+
 class Bridge:
     def __init__(self,manager=None):
         self._manager=manager or Manager();self._lock=threading.Lock();self._window=None;self._completed={};self._browser=None;self._auto_login=False
@@ -49,6 +85,7 @@ class Bridge:
         self._archive_timer=None
         self._close_requested=threading.Event()
         self._catalog_lock=threading.Lock()
+        self._finish_lock=threading.Lock()
         self._ui_closed=threading.Event()
 
     def _can_close(self):return not self._lock.locked()
@@ -77,6 +114,31 @@ class Bridge:
         info['running']=self._archive.working
         info['available']=bool(info.get('available') and info['running'] and (info.get('updated') or 0)>=self._archive.started_at)
         return info
+
+    def save_finish(self,finish):
+        if (not self._window or not same_page(self._window.get_current_url(),self._window._server.address)
+                or finish not in ('graphite','aluminium')):
+            return {'ok':False,'error':'Проверьте выбранную отделку.'}
+        try:
+            with self._finish_lock:
+                path=finish_path()
+                path.parent.mkdir(parents=True,exist_ok=True)
+                temp=path.with_suffix('.tmp')
+                temp.write_text(finish,encoding='ascii')
+                temp.replace(path)
+            return {'ok':True,'data':finish}
+        except OSError:
+            return {'ok':False,'error':'Не удалось сохранить отделку панели.'}
+
+    def open_dialogue(self,finish='graphite'):
+        if not self._window or not same_page(self._window.get_current_url(),self._window._server.address):
+            return {'ok':False,'error':'Доступ разрешен только из окна пульта.'}
+        from tray_host import TrayArchiveClient,DIALOGUE,DIALOGUE_LIGHT
+        try:
+            TrayArchiveClient()._send(DIALOGUE_LIGHT if finish=='aluminium' else DIALOGUE)
+            return {'ok':True,'data':{}}
+        except ControlError as error:
+            return {'ok':False,'error':str(error)}
 
     def archive_status(self):
         # This reads only a local atomic status file and never starts SSH or WSL.
@@ -120,6 +182,8 @@ class Bridge:
             else:data=getattr(self._manager,method)(*args)
             if method in ('bootstrap','bootstrap_local') and isinstance(data,dict) and data.get('project_status'):
                 data['project_status']['archive']=self._archive_info(data['project_status']['archive'])
+            if method in ('bootstrap','bootstrap_local') and isinstance(data,dict) and data.get('project_sessions'):
+                data['finish']=saved_finish()
             self._completed[method]=self._completed.get(method,0)+1
             return {'ok':True,'data':data}
         except ControlError as error:return {'ok':False,'error':str(error)}
@@ -156,11 +220,49 @@ class Bridge:
     def restore_binding(self):return self._invoke('restore_binding')
     def open_in_chatgpt(self,project,key):return self._invoke('open_in_chatgpt',project,key)
 
+def guard_window(window,root):
+    from System.Drawing import Icon
+    window.native.Icon=Icon(str(root.parent.parent/'assets'/'kas-control.ico'))
+    def navigate(sender,event):
+        if not same_page(str(event.Uri),window._server.address):event.Cancel=True
+    window.native.webview.NavigationStarting+=navigate
+
+
+def run_dialogue(webview,root,args):
+    api=DialogueBridge()
+    title='Кас — диалог (проверка)' if args.ui_test else 'Кас — диалог'
+    window=webview.create_window(title,StaticUI(root,dialogue=args.finish or saved_finish()),js_api=api,
+        width=460,height=680,min_size=(340,380),background_color='#101312',text_select=True,
+        focus=not args.smoke,hidden=bool(args.smoke))
+    api._window=window
+    window.events.before_show+=lambda:guard_window(window,root)
+    window.events.closed+=api._feed.close
+    def inspect():
+        if not args.smoke:return
+        result={'rendered':False}
+        try:
+            if not window.events.loaded.wait(25):return
+            deadline=time.monotonic()+18
+            while time.monotonic()<deadline:
+                phase=window.evaluate_js('document.querySelector("[data-dialogue]")?.dataset.dialogue || ""')
+                if phase in ('idle','active','connecting','offline'):
+                    result={'rendered':True,'phase':phase,'allowed':same_page(window.get_current_url(),window._server.address),
+                            'limited':bool(window.evaluate_js('document.querySelector("[data-limited=true]") !== null'))}
+                    break
+                time.sleep(.2)
+        finally:
+            Path(args.smoke).write_text(json.dumps(result),encoding='utf-8')
+            window.destroy()
+    webview.start(inspect,gui='edgechromium',debug=False,private_mode=True)
+
+
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--demo',action='store_true')
     parser.add_argument('--preview');parser.add_argument('--check');parser.add_argument('--smoke')
     parser.add_argument('--tray',action='store_true');parser.add_argument('--tray-test')
     parser.add_argument('--ui-child',action='store_true');parser.add_argument('--ui-test',action='store_true')
+    parser.add_argument('--dialogue',action='store_true')
+    parser.add_argument('--finish',choices=['graphite','aluminium'])
     args=parser.parse_args()
     if args.check:
         try:
@@ -169,7 +271,7 @@ def main():
                     'voice':data['current']['voice'],'phase':data['current']['phase']}
         except Exception:result={'ok':False,'error':'Read-only connection check failed'}
         Path(args.check).write_text(json.dumps(result,indent=2),encoding='utf-8');return
-    if not (args.ui_child or args.demo or args.preview or args.smoke):
+    if not (args.dialogue or args.ui_child or args.demo or args.preview or args.smoke):
         from tray_host import TrayHost
         TrayHost(test=bool(args.tray_test)).run(show=not bool(args.tray or args.tray_test),smoke=args.tray_test)
         return
@@ -177,6 +279,9 @@ def main():
     webview.settings['ALLOW_DOWNLOADS']=False
     webview.settings['OPEN_EXTERNAL_LINKS_IN_BROWSER']=False
     root=Path(getattr(sys,'_MEIPASS',Path(__file__).parent))/'frontend'/'dist'
+    if args.dialogue:
+        run_dialogue(webview,root,args)
+        return
     demo=args.demo or bool(args.preview)
     api=None if demo else Bridge()
     if api and args.ui_child:
@@ -196,12 +301,7 @@ def main():
         window.events.closed+=shutdown
 
     def before_show():
-        from System.Drawing import Icon
-        window.native.Icon=Icon(str(root.parent.parent/'assets'/'kas-control.ico'))
-        # Block navigations before another document could receive the privileged bridge.
-        def navigate(sender,event):
-            if not same_page(str(event.Uri),window._server.address):event.Cancel=True
-        window.native.webview.NavigationStarting+=navigate
+        guard_window(window,root)
         if args.ui_child:
             from System import Action
             from System.Windows.Forms import CloseReason,FormWindowState
@@ -247,7 +347,7 @@ def main():
             path.write_text(str(error),encoding='utf-8')
             if args.smoke:
                 diagnostic={'completed_calls':api._completed,'last_error':getattr(api,'_last_error',None),'url':window.get_current_url(),
-                            'bridge':window.evaluate_js('({present:!!window.pywebview,methods:Object.keys(window.pywebview?.api||{}),text:document.body.innerText})')}
+                            'bridge':window.evaluate_js('({present:!!window.pywebview,methods:Object.keys(window.pywebview?.api||{})})')}
                 Path(args.smoke).with_suffix('.diagnostic.json').write_text(json.dumps(diagnostic,ensure_ascii=False,indent=2),encoding='utf-8')
         finally:window.destroy()
     profile=str(Path(os.environ.get('LOCALAPPDATA',Path.home()))/'KasControl'/'WebView2')

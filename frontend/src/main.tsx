@@ -9,7 +9,12 @@ import {Toaster, toast} from 'sonner';
 import {call, demo, type Chat, type Overview, type Project} from './api';
 import './style.css';
 import './control.css';
+import './tactile/tactile.css';
+import {dialogue} from './api';
+import {Dialogue} from './Dialogue';
 import droidLogo from '../../assets/kas-control.png';
+
+try{const saved=localStorage.getItem('tui-finish');document.documentElement.dataset.finish=saved==='aluminium'?'aluminium':'graphite';}catch{document.documentElement.dataset.finish='graphite';}
 
 function App(){
   const [overview,setOverview]=useState<Overview|null>(null);const [stale,setStale]=useState(false);
@@ -100,4 +105,4 @@ function App(){
     <Toaster theme="dark" position="bottom-right" closeButton richColors={false}/>
   </div>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+createRoot(document.getElementById('root')!).render(dialogue?<Dialogue/>:<App/>);

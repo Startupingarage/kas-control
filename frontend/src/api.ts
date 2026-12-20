@@ -1,11 +1,12 @@
 export type Project = {id:string; name:string; memory_scope?:string};
 export type Chat = {key:string; title:string; project_id:string; conversation_id:string; local_id:string; draft:boolean; command:string; current:boolean};
 export type Route = {phrase:string; chat_id:string; project_id:string; conversation_id:string; title:string; project_name:string};
-export type Overview = {project_sessions?:boolean; project_status?:{prepared:Record<string,number>;hot_preparation:boolean;archive:{available:boolean;running?:boolean;hourly?:boolean;automatic_error?:string;next_run_at?:number;ordinary_projects?:Record<string,boolean>;ordinary?:{checked?:number;copied?:number;pending?:number;deferred?:string;current?:{source_id?:string;project_id?:string;title?:string;state?:string};errors?:{detail:string;source_id?:string;project_id?:string}[]};updated?:number;note?:string;remaining?:number;empty?:number;missing?:number;blocked?:number;voice_copied?:number;items?:{source_id:string;title?:string;project_id:string;state:string;detail?:string;retry_at?:number}[]}};projects:Project[]; current:{project_id:string; key:string; chat_id:string; title:string; conversation_id:string; phase:string; voice:string}; router_ready:boolean; native_commands:{action:number; phrase:string}[]; routes:Route[]};
+export type Overview = {finish?:'graphite'|'aluminium';project_sessions?:boolean; project_status?:{prepared:Record<string,number>;hot_preparation:boolean;archive:{available:boolean;running?:boolean;hourly?:boolean;automatic_error?:string;next_run_at?:number;ordinary_projects?:Record<string,boolean>;ordinary?:{checked?:number;copied?:number;pending?:number;deferred?:string;current?:{source_id?:string;project_id?:string;title?:string;state?:string};errors?:{detail:string;source_id?:string;project_id?:string}[]};updated?:number;note?:string;remaining?:number;empty?:number;missing?:number;blocked?:number;voice_copied?:number;items?:{source_id:string;title?:string;project_id:string;state:string;detail?:string;retry_at?:number}[]}};projects:Project[]; current:{project_id:string; key:string; chat_id:string; title:string; conversation_id:string; phase:string; voice:string}; router_ready:boolean; native_commands:{action:number; phrase:string}[]; routes:Route[]};
 type Result = {ok:boolean; data:unknown; error?:string};
 type Bridge = Record<string,(...args:string[])=>Promise<Result>>;
 declare global {interface Window {pywebview?:{api:Bridge}; __demoCalls?:string[]}}
 export const demo = new URLSearchParams(location.search).get('demo')==='1';
+export const dialogue = new URLSearchParams(location.search).get('view')==='dialogue';
 let demoState:Overview = {projects:[{id:'core',name:'Core Drone OS'},{id:'work',name:'Работа и проекты'},{id:'ideas',name:'Идеи и заметки'},{id:'home',name:'Повседневное'}],current:{project_id:'core',key:'main',chat_id:'main',title:'Основной разговор',conversation_id:'main',phase:'active',voice:'orbit'},router_ready:true,native_commands:[{action:3,phrase:'закрой чат'},{action:3,phrase:'заверши чат'},{action:3,phrase:'хватит'},{action:4,phrase:'открой предыдущий чат'}],routes:[]};
 let demoChats:Chat[] = ['Основной разговор','Архитектура и разработка','Домашняя инфраструктура','Идеи для следующего проекта','Книги, кино и всё остальное','Планы на неделю','Новый разговор'].map((title,i)=>({key:i?'chat-'+i:'main',title,project_id:'core',conversation_id:i===6?'':i?'chat-'+i:'main',local_id:'local-'+i,draft:i===6,command:i===0?'открой чат':i===1?'открой рабочий чат':'',current:i===0}));
 function syncRoutes(){demoState.routes=demoChats.filter(c=>c.command).map(c=>({phrase:c.command,chat_id:c.local_id,project_id:c.project_id,conversation_id:c.conversation_id,title:c.title,project_name:demoState.projects.find(p=>p.id===c.project_id)?.name||''}));}
@@ -34,12 +35,13 @@ async function demoCall(method:string,args:string[]):Promise<unknown>{
   }
 }
 async function bridge():Promise<Bridge>{
-  if(typeof window.pywebview?.api?.bootstrap==='function')return window.pywebview.api;
+  const entry=dialogue?'dialogue_frame':'bootstrap';
+  if(typeof window.pywebview?.api?.[entry]==='function')return window.pywebview.api;
   return new Promise((resolve,reject)=>{
     // WebView2 creates the API object before it injects callable methods.
     const ready=()=>{
       const api=window.pywebview?.api;
-      if(typeof api?.bootstrap!=='function')return;
+      if(typeof api?.[entry]!=='function')return;
       clearTimeout(timer);window.removeEventListener('pywebviewready',ready);resolve(api);
     };
     const timer=setTimeout(()=>{window.removeEventListener('pywebviewready',ready);reject(Error('Откройте Kas Control через приложение Windows. Связь с колонкой не установлена.'));},12000);

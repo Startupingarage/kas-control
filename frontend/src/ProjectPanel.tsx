@@ -1,6 +1,7 @@
 import {VoicePicker} from './VoicePicker';
 import {ArchivePanel} from './ArchivePanel';
 import {StationHealth} from './StationHealth';
+import {MessagesSquare} from 'lucide-react';
 import {useState,useRef,useEffect} from 'react';
 import {call,type Overview,type Chat,type Project} from './api';
 import {Dialog} from '@base-ui/react/dialog';
@@ -8,6 +9,10 @@ import {RefreshCw,Folder,AudioLines,Plus,Square,X,ArrowUpRight,Search,Check,Chev
 import droidLogo from '../../assets/kas-control.png';
 type ArchiveState=NonNullable<Overview['project_status']>['archive'];
 type View='archive'|'conversation'|'history';
+type Finish='graphite'|'aluminium';
+function readFinish():Finish{
+ try{return localStorage.getItem('tui-finish')==='aluminium'?'aluminium':'graphite';}catch{return 'graphite';}
+}
 
 function ArchiveSummary({archive,disabled,onOpen}:{archive?:ArchiveState;disabled:boolean;onOpen:()=>void}){
  const next=archive?.next_run_at;
@@ -33,7 +38,18 @@ export function ProjectPanel({initial}:{initial:Overview}){
  const [projectQuery,setProjectQuery]=useState('');
  const [catalogBusy,setCatalogBusy]=useState(false),[catalogError,setCatalogError]=useState('');
  const [diagnosticPath,setDiagnosticPath]=useState('');
- const [history,setHistory]=useState<Chat[]|null>(null);const lock=useRef(false),mainRef=useRef<HTMLElement>(null);
+ const [history,setHistory]=useState<Chat[]|null>(null);
+ const [finish,applyFinish]=useState<Finish>(()=>initial.finish??readFinish());
+ const lock=useRef(false),mainRef=useRef<HTMLElement>(null);
+ const saveQueue=useRef(Promise.resolve());
+ function setFinish(value:Finish){
+  applyFinish(value);
+  if(typeof window.pywebview?.api.save_finish==='function'){
+   saveQueue.current=saveQueue.current.then(async()=>{await call('save_finish',value);})
+    .catch(()=>setError('Отделка изменена только до закрытия окна.'));
+  }
+ }
+ useEffect(()=>{document.documentElement.dataset.finish=finish;try{localStorage.setItem('tui-finish',finish);}catch{}return()=>{delete document.documentElement.dataset.finish;};},[finish]);
  const selected=state.projects.find(p=>p.id===project),route=state.routes.find(r=>r.project_id===project),status=state.project_status;
  const ready=!!route&&state.router_ready&&!stale&&!busy;
  const activeProject=state.projects.find(p=>p.id===state.current.project_id)?.name;
@@ -73,14 +89,17 @@ export function ProjectPanel({initial}:{initial:Overview}){
  const tabs=[{id:'conversation' as View,title:'Разговор',icon:MessageSquare},{id:'history' as View,title:'История',icon:History},{id:'archive' as View,title:'Архив',icon:Archive}];
  return <div className="app studio-app" aria-busy={busy}>
   <aside className="project-sidebar" aria-label="Проекты">
-   <div className="studio-brand"><img src={droidLogo} alt="Core Drone OS"/><span>Kas<span> / Control</span></span></div>
+   <div className="studio-brand"><img src={droidLogo} alt="Core Drone OS"/><span>Kas<span> / Control</span></span><i className={'tactile-brand-lamp '+(!stale&&state.router_ready?'on':'')} aria-hidden="true"/></div>
    <div className="sidebar-project-title"><span>Проекты</span><span className="sidebar-dot-key"><i/>есть команда</span></div>
    <div className="catalog-status"><span>{catalogBusy?'Обновляем список…':catalogError?'Облако недоступно':''}</span><button aria-label="Обновить список проектов" title="Обновить список проектов" disabled={catalogBusy||busy} onClick={()=>void loadCatalog()}><RefreshCw size={13}/></button></div>
    {catalogError&&<details className="catalog-error"><summary>Почему список не обновился</summary><p>{catalogError}</p><p>Команды колонки доступны по сохраненным привязкам.</p></details>}
    <label className="sidebar-project-search"><Search size={15}/><input aria-label="Найти проект в списке" placeholder="Найти проект" value={projectQuery} onChange={e=>setProjectQuery(e.target.value)}/></label>
    <nav className="sidebar-project-list" aria-label="Список проектов">{state.projects.filter(p=>p.name.toLowerCase().includes(projectQuery.toLowerCase())).map(p=>{const command=state.routes.find(r=>r.project_id===p.id)?.phrase;return <button key={p.id} disabled={busy} aria-current={p.id===project?'page':undefined} onClick={()=>chooseProject(p)}><Folder size={16}/><span>{p.name}</span>{command&&<i className="project-command-dot" role="img" aria-label="Команда назначена" title={'Команда: '+command}/>}</button>;})}{!state.projects.some(p=>p.name.toLowerCase().includes(projectQuery.toLowerCase()))&&<p>Ничего не найдено</p>}</nav>
    <button className="sidebar-create-project" aria-label="Добавить проект" disabled={busy||catalogBusy} onClick={()=>setProjectPicker(true)}><Plus size={16}/>Создать проект</button>
-   <p className="sidebar-footnote">Команды работают без ПК</p>
+   <button className="open-dialogue" onClick={()=>void run(()=>call('open_dialogue',finish),false)} disabled={busy}>
+    <MessagesSquare size={17}/>Окно диалога<ArrowUpRight size={14} aria-hidden="true"/>
+   </button>
+   <p className="sidebar-footnote">Команды без ПК</p>
   </aside>
   <div className="studio-workspace">
   <header className="studio-topbar">
@@ -91,9 +110,10 @@ export function ProjectPanel({initial}:{initial:Overview}){
   {busy&&<div className="studio-loading" role="progressbar" aria-label="Загрузка"><span/></div>}
   <main className="studio-main" ref={mainRef}>
    {error&&<div className="studio-error" role="alert"><span>{error}</span><button aria-label="Скрыть ошибку" onClick={()=>setError('')}><X size={16}/></button></div>}
-   {view==='archive'&&<ArchivePanel archive={status?.archive} project={project} projects={state.projects} busy={busy} run={archiveRun}/>}
+   {view==='archive'&&<ArchivePanel archive={status?.archive} project={project} projects={state.projects} busy={busy} run={archiveRun} finish={finish}/>}
    {view==='conversation'&&<section className="conversation-scene" aria-label="Разговор с Касом"><h1>{selected?.name||'Выберите проект'}</h1>
     <div className="voice-stage">
+     <span className="tactile-vents" aria-hidden="true"/><span className="tactile-screws" aria-hidden="true"><i/><i/></span>
      <svg className="studio-wave" data-active={state.current.phase==='active'&&!stale} viewBox="-2 0 364 160" aria-hidden="true" stroke="currentColor" strokeWidth="3" strokeLinecap="round">{wave}</svg>
      <div><div className="studio-eyebrow">Голосовой сеанс</div><h2>{stageTitle}</h2><p>{state.current.phase==='active'?'Сейчас разговор в проекте «'+(activeProject||'текущий')+'».':!route?'Назначьте фразу в поле ниже.':!state.router_ready||stale?'Проверьте связь и обновите состояние.':'Алиса, '+route.phrase}</p></div><div className="stage-actions"><button className="studio-primary" aria-label="Открыть новый разговор" disabled={!ready} onClick={open}><Mic size={17}/>Новый разговор</button><span>{status?.prepared[project]??0} чатов в запасе</span>{state.current.phase==='active'&&state.current.project_id===project&&<button type="button" className="studio-text" disabled={!ready} onClick={()=>void run(()=>call('reconnect_project',project))}>Восстановить разговор</button>}</div></div>
     <div className="studio-cards">
@@ -110,7 +130,7 @@ export function ProjectPanel({initial}:{initial:Overview}){
     {diagnosticPath&&<><p className="diagnostic-path">{diagnosticPath}</p><button className="studio-text" disabled={busy} onClick={()=>void run(()=>call('open_diagnostics_folder'),false)}>Открыть папку с отчетом</button></>}
    </details>
   </main>
-  <footer className="session-dock"><div className="session-state" title="Статус при последнем обновлении"><i className={!stale&&state.router_ready?'ready':''}/><div><span>{stale?'Статус не обновлен':!state.router_ready?'Колонка недоступна':state.current.phase==='active'?'Кас разговаривает':state.current.phase==='idle'?'Сеанс закрыт':'Подключение…'}</span><small>{state.current.phase==='active'?activeProject:stale||!state.router_ready?'Требуется обновление связи':!route?'Выберите проект с командой':'Готов к следующему разговору'}</small></div></div><div className="dock-actions"><span className="dock-voice-label">Голос</span><VoicePicker voice={state.current.voice} disabled={busy||stale} onSaved={voice=>setState(s=>({...s,current:{...s.current,voice}}))} onBusyChange={value=>{lock.current=value;setBusy(value);}}/><button className="dock-icon" aria-label="Обновить состояние" title="Обновить состояние" disabled={busy} onClick={()=>void run(()=>refresh(),false)}><RefreshCw size={17}/></button><button className="dock-close" aria-label="Закрыть чат" disabled={busy||stale} onClick={()=>void run(()=>call('close_session'))}><Square size={12}/><span>Закрыть чат</span></button>{view!=='conversation'&&<button className="studio-secondary dock-new" aria-label="Открыть новый разговор" disabled={!ready} onClick={open}><AudioLines size={16}/>Новый разговор</button>}</div></footer>
+  <footer className="session-dock"><div className="session-state" title="Статус при последнем обновлении"><i className={'tactile-lamp '+(!stale&&state.router_ready?'ready':'warn')} aria-hidden="true"/><div><span>{stale?'Статус не обновлен':!state.router_ready?'Колонка недоступна':state.current.phase==='active'?'Кас разговаривает':state.current.phase==='idle'?'Сеанс закрыт':'Подключение…'}</span><small>{state.current.phase==='active'?activeProject:stale||!state.router_ready?'Требуется обновление связи':!route?'Выберите проект с командой':'Можно начинать'}</small></div></div><div className="dock-actions"><div className="tactile-finish-switch" data-finish={finish} role="group" aria-label="Отделка панели"><button type="button" aria-pressed={finish==='graphite'} onClick={()=>setFinish('graphite')}>Графит</button><button type="button" aria-pressed={finish==='aluminium'} onClick={()=>setFinish('aluminium')}>Алюминий</button></div><span className="dock-voice-label">Голос</span><VoicePicker voice={state.current.voice} disabled={busy||stale} onSaved={voice=>setState(s=>({...s,current:{...s.current,voice}}))} onBusyChange={value=>{lock.current=value;setBusy(value);}}/><button className="dock-icon" aria-label="Обновить состояние" title="Обновить состояние" disabled={busy} onClick={()=>void run(()=>refresh(),false)}><RefreshCw size={17}/></button><button className="dock-close" aria-label="Закрыть чат" disabled={busy||stale} onClick={()=>void run(()=>call('close_session'))}><Square size={12}/><span>Закрыть чат</span></button>{view!=='conversation'&&<button className="studio-secondary dock-new" aria-label="Открыть новый разговор" disabled={!ready} onClick={open}><AudioLines size={16}/>Новый разговор</button>}</div></footer>
   </div>
   <Dialog.Root open={projectPicker} onOpenChange={open=>{if(!lock.current){setProjectPicker(open);if(!open)setQuery('');}}}><Dialog.Portal><Dialog.Backdrop className="studio-backdrop"/><Dialog.Popup className="studio-project-dialog"><div className="picker-title"><Dialog.Title>Ваши проекты</Dialog.Title><Dialog.Close aria-label="Закрыть выбор проекта" disabled={busy}><X size={18}/></Dialog.Close></div><Dialog.Description className="picker-description">Выберите пространство для разговора и настроек архива.</Dialog.Description><label className="picker-search"><Search size={17}/><input autoFocus aria-label="Поиск проектов" placeholder="Найти проект" value={query} onChange={e=>setQuery(e.target.value)}/><kbd>Ctrl K</kbd></label><div className="picker-list">{state.projects.filter(p=>p.name.toLowerCase().includes(query.toLowerCase())).map(p=><button key={p.id} disabled={busy} onClick={()=>chooseProject(p)} className={p.id===project?'selected':''}><Folder size={17}/><span>{p.name}</span>{p.id===project&&<Check size={16}/>}</button>)}{!state.projects.some(p=>p.name.toLowerCase().includes(query.toLowerCase()))&&<p>Проекты не найдены</p>}</div><form className="picker-create" onSubmit={e=>{e.preventDefault();if(catalogBusy)return;void run(async()=>{const created=await call<{id?:string}>('create_project',name);setName('');setQuery('');const target=created.id||project;if(view==='history')setHistory(null);await refresh(target);if(view==='history')setHistory(await call<Chat[]>('list_chats',target));},false);}}><label htmlFor="new-project">Новый проект</label><div><input id="new-project" aria-label="Название нового проекта" placeholder="Название проекта" value={name} disabled={busy} onChange={e=>setName(e.target.value)}/><button className="studio-secondary" aria-label="Создать проект" disabled={busy||catalogBusy||stale||!name.trim()}><Plus size={16}/>Создать</button></div></form></Dialog.Popup></Dialog.Portal></Dialog.Root>
  </div>;

@@ -1,0 +1,1223 @@
+/* Tactile UI (MIT) design tokens and machined surfaces for Kas Studio.
+   Adapted from free MIT blocks: machined-footer, client-plates, faq-drawer, odometer.
+   Finishes: graphite (default dark) and aluminium (light brushed metal). */
+
+:root {
+  --tui-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --tui-screw: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3CradialGradient id='g' cx='.38' cy='.32' r='.75'%3E%3Cstop offset='0' stop-color='%23fbfbf9'/%3E%3Cstop offset='1' stop-color='%239d9e9a'/%3E%3C/radialGradient%3E%3Ccircle cx='5' cy='5' r='4.3' fill='url(%23g)' stroke='%23000' stroke-opacity='.35' stroke-width='.5'/%3E%3Cpath d='M2.4 6.3 7.6 3.7' stroke='%23000' stroke-opacity='.55' stroke-width='.9' stroke-linecap='round'/%3E%3C/svg%3E");
+  --tui-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.1' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 0.14 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --cpl-brush-light: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='120'%3E%3Cfilter id='b' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.0035 .9' numOctaves='2' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 .65 0 0 0 -.25'/%3E%3C/filter%3E%3Crect width='300' height='120' filter='url(%23b)'/%3E%3C/svg%3E");
+  --cpl-brush-dark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='120'%3E%3Cfilter id='b' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.0035 .9' numOctaves='2' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 .34 0 0 0 -.15'/%3E%3C/filter%3E%3Crect width='300' height='120' filter='url(%23b)'/%3E%3C/svg%3E");
+  --mf-slot-light: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='28' viewBox='0 0 12 28'%3E%3Crect x='4' y='1' width='4.4' height='26' rx='2.2' fill='black' fill-opacity='.62'/%3E%3Crect x='4.4' y='1.5' width='1.6' height='24' rx='.8' fill='black' fill-opacity='.4'/%3E%3Crect x='7.3' y='4' width='1.1' height='21' rx='.55' fill='white' fill-opacity='.6'/%3E%3Crect x='4.6' y='25.2' width='3.4' height='1.2' rx='.6' fill='white' fill-opacity='.45'/%3E%3C/svg%3E");
+  --mf-slot-dark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='28' viewBox='0 0 12 28'%3E%3Crect x='4' y='1' width='4.4' height='26' rx='2.2' fill='black' fill-opacity='.85'/%3E%3Crect x='4.4' y='1.5' width='1.6' height='24' rx='.8' fill='black' fill-opacity='.4'/%3E%3Crect x='7.3' y='4' width='1.1' height='21' rx='.55' fill='white' fill-opacity='.16'/%3E%3Crect x='4.6' y='25.2' width='3.4' height='1.2' rx='.6' fill='white' fill-opacity='.12'/%3E%3C/svg%3E");
+  --fq-fibre: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.55' numOctaves='3' seed='9' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .45 0 0 0 0 .42 0 0 0 0 .35 0 0 0 .1 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23p)'/%3E%3C/svg%3E");
+  --tui-green: #7fe066;
+  --tui-amber: #f29f05;
+  --tui-red: #d94a3b;
+}
+
+.studio-app,
+.startup-shell,
+.app,
+html[data-finish='graphite'],
+html[data-finish='graphite'] .studio-app,
+html[data-finish='graphite'] .startup-shell {
+  color-scheme: dark;
+  --tui-desk: #0d100f;
+  --tui-face: #191c1b;
+  --tui-face-hi: #252a28;
+  --tui-face-lo: #121514;
+  --tui-well: #101312;
+  --tui-skirt: #070808;
+  --tui-ink: #e8ece7;
+  --tui-ink-2: #a8b3aa;
+  --tui-ink-3: #7d8980;
+  --tui-rule: rgb(232 236 231 / 0.11);
+  --tui-cap: #e9e7e2;
+  --tui-cap-hi: #f6f4ef;
+  --tui-cap-skirt: #a8a7a3;
+  --tui-cap-ink: #17181a;
+  --tui-cap-hl: rgb(255 255 255 / 0.8);
+  --tui-hl: rgb(255 255 255 / 0.11);
+  --tui-sh: 0 0 0;
+  --tui-sh-a: 0.48;
+  --tui-accent: #9ff07e;
+  --tui-accent-hi: #b9fc98;
+  --tui-accent-lo: #75c656;
+  --tui-accent-ink: #10200c;
+  --mf-slot: var(--mf-slot-dark);
+  --cpl-brush: var(--cpl-brush-dark);
+  --cpl-plate-hi: #272b29;
+  --cpl-plate: #1b1e1d;
+  --cpl-plate-lo: #131615;
+  --fq-card-bg: #1e2220;
+  --fq-card-hi: #282d2a;
+  --fq-card-ink: #e8ece7;
+  --fq-card-ink-2: #a8b3aa;
+  --tui-select-bg: #223828;
+  --tui-select-ink: #c6f5b0;
+  --tui-progress-bg: #1b241f;
+  --tui-well-fill: linear-gradient(to bottom, #070908, var(--tui-well) 48%, #151917);
+  --tui-raised:
+    inset 0 1px 0 var(--tui-hl),
+    0 0 0 1px rgb(0 0 0 / 0.48),
+    0 2px 3px rgb(0 0 0 / 0.45),
+    0 8px 18px -6px rgb(0 0 0 / 0.58);
+  --tui-inset:
+    inset 0 3px 4px -1px rgb(0 0 0 / 0.72),
+    inset 0 0 0 1px rgb(0 0 0 / 0.42),
+    inset 0 -1px 0 rgb(255 255 255 / 0.06),
+    0 1px 0 rgb(255 255 255 / 0.07);
+  --tui-pressed:
+    inset 0 3px 6px rgb(0 0 0 / 0.75),
+    0 0 0 1px rgb(0 0 0 / 0.5),
+    0 1px 0 rgb(255 255 255 / 0.08);
+  --bg: var(--tui-desk);
+  --surface: var(--tui-face);
+  --raised: var(--tui-face-hi);
+  --line: var(--tui-rule);
+  --text: var(--tui-ink);
+  --secondary: var(--tui-ink-2);
+  --muted: var(--tui-ink-3);
+  --lime: var(--tui-accent);
+}
+
+html[data-finish='aluminium'],
+html[data-finish='aluminium'] .studio-app,
+html[data-finish='aluminium'] .startup-shell {
+  color-scheme: light;
+  --tui-desk: #d6d6d1;
+  --tui-face: #e6e6e1;
+  --tui-face-hi: #f2f2ee;
+  --tui-face-lo: #ccccca;
+  --tui-well: #d1d2cd;
+  --tui-skirt: #a3a49f;
+  --tui-ink: #1a1c19;
+  --tui-ink-2: #464a45;
+  --tui-ink-3: #5f655e;
+  --tui-rule: rgb(26 28 25 / 0.16);
+  --tui-cap: #1e1f21;
+  --tui-cap-hi: #2d2e31;
+  --tui-cap-skirt: #070708;
+  --tui-cap-ink: #efede8;
+  --tui-cap-hl: rgb(255 255 255 / 0.14);
+  --tui-hl: rgb(255 255 255 / 0.9);
+  --tui-sh: 24 25 28;
+  --tui-sh-a: 0.24;
+  --tui-accent: #246129;
+  --tui-accent-hi: #2f7735;
+  --tui-accent-lo: #1c4e20;
+  --tui-accent-ink: #f4faf2;
+  --mf-slot: var(--mf-slot-light);
+  --cpl-brush: var(--cpl-brush-light);
+  --cpl-plate-hi: #eeeeea;
+  --cpl-plate: #dcdcd7;
+  --cpl-plate-lo: #c6c7c2;
+  --fq-card-bg: #f3f0e7;
+  --fq-card-hi: #faf8f2;
+  --fq-card-ink: #26251f;
+  --fq-card-ink-2: #5d5b53;
+  --tui-select-bg: #d2e4d0;
+  --tui-select-ink: #194b1e;
+  --tui-progress-bg: #dce8db;
+  --tui-well-fill: linear-gradient(to bottom, #bcbdb7, var(--tui-well) 55%, #dcddd8);
+  --tui-raised:
+    inset 0 1px 0 var(--tui-hl),
+    0 0 0 1px rgb(24 25 28 / 0.12),
+    0 1px 2px rgb(24 25 28 / 0.24),
+    0 6px 14px -5px rgb(24 25 28 / 0.24);
+  --tui-inset:
+    inset 0 3px 4px -2px rgb(24 25 28 / 0.42),
+    inset 0 0 0 1px rgb(24 25 28 / 0.14),
+    inset 0 -1px 0 rgb(255 255 255 / 0.65),
+    0 1px 0 var(--tui-hl);
+  --tui-pressed:
+    inset 0 4px 5px -2px rgb(24 25 28 / 0.48),
+    0 0 0 1px rgb(24 25 28 / 0.18),
+    0 1px 0 var(--tui-hl);
+  --bg: var(--tui-desk);
+  --surface: var(--tui-face);
+  --raised: var(--tui-face-hi);
+  --line: var(--tui-rule);
+  --text: var(--tui-ink);
+  --secondary: var(--tui-ink-2);
+  --muted: var(--tui-ink-3);
+  --lime: var(--tui-accent);
+}
+
+.studio-app,
+.startup-shell {
+  background: var(--tui-desk);
+  color: var(--tui-ink);
+  font-feature-settings: 'tnum' 1;
+}
+
+/* Machined startup card (both finishes) */
+.startup-card {
+  position: relative;
+  background: var(--tui-noise), linear-gradient(170deg, var(--tui-face-hi), var(--tui-face));
+  border: 1px solid var(--tui-rule);
+  box-shadow: var(--tui-raised);
+}
+
+.startup-card::before,
+.startup-card::after {
+  content: '';
+  position: absolute;
+  top: 12px;
+  width: 9px;
+  height: 9px;
+  background: var(--tui-screw) center / contain no-repeat;
+  opacity: 0.78;
+  pointer-events: none;
+}
+
+.startup-card::before { left: 12px; }
+.startup-card::after { right: 12px; }
+
+.startup-brand {
+  color: var(--tui-ink-2);
+}
+
+.startup-card h1 {
+  color: var(--tui-ink);
+}
+
+.startup-card p {
+  color: var(--tui-ink-2);
+}
+
+.startup-progress {
+  color: var(--tui-accent);
+}
+
+.startup-actions button {
+  background: linear-gradient(to bottom, var(--tui-face-hi), var(--tui-face));
+  border: 1px solid var(--tui-rule);
+  box-shadow: var(--tui-raised);
+  color: var(--tui-ink);
+}
+
+.startup-actions button:hover:not(:disabled) {
+  background: var(--tui-face-hi);
+  color: var(--tui-ink);
+}
+
+/* Hardware chassis panels */
+.studio-app .project-sidebar {
+  background: var(--tui-noise), linear-gradient(180deg, var(--tui-face-hi), var(--tui-face));
+  border-right: 1px solid var(--tui-rule);
+  box-shadow: inset -1px 0 0 var(--tui-hl), 4px 0 18px rgb(0 0 0 / 0.16);
+}
+
+/* Brand nameplate with indicator lamp */
+.studio-app .project-sidebar .studio-brand {
+  position: relative;
+  padding: 10px 12px;
+  margin-bottom: 20px;
+  border-radius: 8px;
+  background: var(--cpl-brush), linear-gradient(to bottom, var(--cpl-plate-hi), var(--cpl-plate));
+  border: 1px solid var(--tui-rule);
+  box-shadow: var(--tui-raised);
+}
+
+.tactile-brand-lamp {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-left: auto;
+  flex-shrink: 0;
+  background: radial-gradient(circle at 35% 30%, rgb(255 255 255 / 0.25), transparent 55%), color-mix(in oklab, var(--tui-amber) 35%, var(--tui-face-lo));
+  box-shadow: inset 0 1px 1.5px rgb(0 0 0 / 0.45), 0 1px 0 var(--tui-hl);
+}
+
+.tactile-brand-lamp.on {
+  background: radial-gradient(circle at 35% 30%, rgb(255 255 255 / 0.85), transparent 45%), var(--tui-green);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.2), 0 0 6px 1px color-mix(in oklab, var(--tui-green) 70%, transparent);
+}
+
+/* Stamped chassis label at sidebar bottom */
+.studio-app .sidebar-footnote {
+  margin: 14px 4px 0;
+  padding: 6px 9px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  text-align: center;
+  color: var(--tui-ink-2);
+  text-shadow: 0 1px 0 var(--tui-hl), 0 -0.5px 0 rgb(var(--tui-sh) / calc(var(--tui-sh-a) * 0.9));
+  box-shadow:
+    inset 0 1px 0 rgb(var(--tui-sh) / calc(var(--tui-sh-a) * 0.8)),
+    inset 0 -1px 0 var(--tui-hl),
+    inset 1px 0 0 rgb(var(--tui-sh) / calc(var(--tui-sh-a) * 0.45)),
+    inset -1px 0 0 var(--tui-hl);
+}
+
+.studio-app .studio-topbar {
+  background: var(--tui-noise), linear-gradient(to bottom, var(--tui-face), var(--tui-desk));
+  border-bottom: 1px solid var(--tui-rule);
+  box-shadow: inset 0 -1px 0 var(--tui-hl);
+}
+
+.studio-app .studio-brand,
+.studio-app h1,
+.studio-app h2,
+.studio-app h3,
+.studio-app .project-trigger,
+.studio-app .studio-cards .scene-command label,
+.studio-app .studio-summary strong,
+.studio-app .ordinary-setting strong,
+.studio-app .queue-row strong,
+.studio-app .history-ledger > button,
+.studio-app .session-state > div > span,
+.studio-app .global-archive-context,
+.studio-app .workbench-state,
+.studio-app .archive-progress strong,
+.studio-app .archive-switch[aria-checked='true'] {
+  color: var(--tui-ink);
+}
+
+/* Engraved uppercase hardware labels */
+.studio-app .studio-eyebrow,
+.studio-app .sidebar-project-title > span:first-child,
+.studio-app .ledger-heading h2 {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--tui-ink-2);
+}
+
+.studio-app .studio-brand > span > span,
+.studio-app .sidebar-project-title,
+.studio-app .sidebar-dot-key,
+.studio-app .sidebar-project-list p,
+.studio-app .workbench-heading p,
+.studio-app .results-caption,
+.studio-app .ledger-heading h2 > span,
+.studio-app .ledger-heading > span,
+.studio-app .ordinary-setting p,
+.studio-app .voice-stage .studio-eyebrow,
+.studio-app .conversation-scene .voice-stage p,
+.studio-app .studio-cards .scene-command p,
+.studio-app .conversation-scene .stage-actions > span,
+.studio-app .studio-summary,
+.studio-app .scene-heading p,
+.studio-app .studio-muted,
+.studio-app .archive-empty p,
+.studio-app .studio-empty p,
+.studio-app .dock-voice-label,
+.studio-app .session-state small,
+.studio-app .archive-foot > span,
+.studio-app .archive-help summary,
+.studio-app .archive-help p,
+.studio-app .archive-next-run,
+.studio-app .archive-diagnostics > summary,
+.studio-app .archive-project-settings > summary,
+.studio-app .queue-row summary > span,
+.studio-app .queue-row > p,
+.studio-app .queue-row small,
+.studio-app .scene-common,
+.studio-app .scene-common code,
+.studio-app .support-tools,
+.studio-app .support-tools p:not(.station-health-result) {
+  color: var(--tui-ink-2);
+}
+
+/* Engraved project selector trigger */
+.studio-app .project-trigger {
+  padding: 7px 12px;
+  border-radius: 7px;
+  background: var(--tui-well-fill);
+  box-shadow: var(--tui-inset);
+  border: 1px solid var(--tui-rule);
+}
+
+/* Recessed selector rail for top tabs */
+.studio-app .studio-tabs {
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  margin-block: 12px;
+  border-radius: 9px;
+  background: var(--tui-well-fill);
+  box-shadow: var(--tui-inset);
+  border: 1px solid var(--tui-rule);
+}
+
+.studio-app .studio-tabs button {
+  padding: 7px 13px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  color: var(--tui-ink-2);
+}
+
+.studio-app .studio-tabs button:hover:not(:disabled) {
+  background: var(--tui-face-hi);
+  color: var(--tui-ink);
+}
+
+.studio-app .studio-tabs button[aria-current='page'] {
+  background: linear-gradient(to bottom, var(--tui-face-hi), var(--tui-face));
+  border-color: var(--tui-rule);
+  box-shadow: var(--tui-raised);
+  color: var(--tui-accent);
+}
+
+.studio-app .sidebar-project-list button {
+  color: var(--tui-ink-2);
+  border: 1px solid transparent;
+  border-radius: 7px;
+  margin-bottom: 2px;
+}
+
+.studio-app .sidebar-project-list button:hover:not(:disabled) {
+  background: var(--tui-face-hi);
+  border-color: var(--tui-rule);
+  color: var(--tui-ink);
+}
+
+.studio-app .sidebar-project-list button[aria-current='page'] {
+  background: var(--tui-well-fill);
+  border-color: var(--tui-rule);
+  box-shadow: var(--tui-inset);
+  color: var(--tui-accent);
+}
+
+.studio-app .project-trigger:hover:not(:disabled),
+.studio-app .studio-account:hover:not(:disabled),
+.studio-app .catalog-status button:hover:not(:disabled),
+.studio-app .studio-text:hover:not(:disabled),
+.studio-app .voice-button:hover:not(:disabled),
+.studio-app .dock-icon:hover:not(:disabled),
+.studio-app .dock-close:hover:not(:disabled),
+.studio-app .archive-modes button:hover:not(:disabled),
+.studio-app .archive-switch:hover:not(:disabled),
+.studio-app .studio-error button:hover:not(:disabled) {
+  background: var(--tui-face-hi);
+  color: var(--tui-ink);
+}
+
+/* Machined inputs & recessed wells */
+.studio-app .sidebar-project-search,
+.studio-app input,
+.studio-app .archive-modes {
+  background: var(--tui-well-fill);
+  border: 1px solid var(--tui-rule);
+  box-shadow: var(--tui-inset);
+  color: var(--tui-ink);
+}
+
+.studio-app .sidebar-project-search input {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: var(--tui-ink);
+}
+
+.studio-app input::placeholder {
+  color: var(--tui-ink-3);
+}
+
+/* Combo well (.mf-combo) + high-contrast physical keycap (.mf-key) for command input & Ctrl+K create */
+.studio-app .studio-cards .scene-command > div,
+.studio-project-dialog .picker-create > div {
+  gap: 6px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--tui-well-fill);
+  box-shadow: var(--tui-inset);
+  border: 1px solid var(--tui-rule);
+}
+
+.studio-app .studio-cards .scene-command input,
+html[data-finish] .studio-project-dialog .picker-create input,
+.studio-project-dialog .picker-create input {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  height: 36px;
+  padding: 0 10px;
+  color: var(--tui-ink);
+}
+
+.studio-app .studio-cards .scene-command .studio-secondary,
+html[data-finish] .studio-project-dialog .picker-create .studio-secondary,
+.studio-project-dialog .picker-create .studio-secondary {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 7px;
+  border: 0;
+  color: var(--tui-cap-ink);
+  font-weight: 700;
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgb(255 255 255 / 0.12), transparent 60%),
+    linear-gradient(var(--tui-cap-hi), var(--tui-cap));
+  box-shadow:
+    inset 0 1px 0 var(--tui-cap-hl),
+    0 2px 0 var(--tui-cap-skirt),
+    0 3px 2px rgb(var(--tui-sh) / calc(var(--tui-sh-a) * 1.1)),
+    0 6px 10px -5px rgb(var(--tui-sh) / var(--tui-sh-a));
+  transition: transform 70ms var(--tui-ease), box-shadow 70ms var(--tui-ease);
+}
+
+.studio-app .studio-cards .scene-command .studio-secondary:hover:not(:disabled),
+html[data-finish] .studio-project-dialog .picker-create .studio-secondary:hover:not(:disabled),
+.studio-project-dialog .picker-create .studio-secondary:hover:not(:disabled) {
+  color: var(--tui-cap-ink);
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgb(255 255 255 / 0.2), transparent 60%),
+    linear-gradient(var(--tui-cap-hi), var(--tui-cap));
+}
+
+.studio-app .studio-cards .scene-command .studio-secondary:active:not(:disabled),
+html[data-finish] .studio-project-dialog .picker-create .studio-secondary:active:not(:disabled),
+.studio-project-dialog .picker-create .studio-secondary:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: var(--tui-pressed);
+}
+
+/* Physical push buttons */
+.studio-app .studio-primary {
+  background: linear-gradient(to bottom, var(--tui-accent-hi), var(--tui-accent));
+  border-color: var(--tui-accent-lo);
+  color: var(--tui-accent-ink);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.38),
+    0 2px 0 color-mix(in oklab, var(--tui-accent-lo) 78%, #000),
+    0 4px 10px -3px rgb(var(--tui-sh) / var(--tui-sh-a));
+  transition: transform 70ms var(--tui-ease), box-shadow 70ms var(--tui-ease), background 120ms;
+}
+
+.studio-app .studio-primary:hover:not(:disabled) {
+  background: linear-gradient(to bottom, var(--tui-accent-hi), var(--tui-accent-hi));
+  border-color: var(--tui-accent-lo);
+}
+
+.studio-app .studio-primary:active:not(:disabled),
+.studio-app .studio-secondary:active:not(:disabled),
+.studio-app .sidebar-create-project:active:not(:disabled),
+.studio-app .dock-new:active:not(:disabled) {
+  box-shadow: var(--tui-pressed);
+  transform: translateY(1.5px);
+}
+
+.studio-app .studio-secondary,
+.studio-app .sidebar-create-project,
+.studio-app .dock-new {
+  background: linear-gradient(to bottom, var(--tui-face-hi), var(--tui-face));
+  border: 1px solid var(--tui-rule);
+  box-shadow: var(--tui-raised);
+  color: var(--tui-ink);
+}
+
+.studio-app .studio-secondary:hover:not(:disabled),
+.studio-app .sidebar-create-project:hover:not(:disabled),
+.studio-app .dock-new:hover:not(:disabled) {
+  background: var(--tui-face-hi);
+  color: var(--tui-ink);
+}
+
+/* Voice module deck: 4 corner screws, machined vent slots, recessed waveform display */
+.studio-app .conversation-scene .voice-stage {
+  isolation: isolate;
+  background: var(--tui-noise), linear-gradient(160deg, var(--tui-face-hi), var(--tui-face) 65%, var(--tui-face-lo));
+  border: 1px solid var(--tui-rule);
+  box-shadow: var(--tui-raised);
+  border-radius: 14px;
+  padding: 36px 30px 30px;
+}
+
+.studio-app .conversation-scene .stage-actions {
+  position: relative;
+  max-width: 55%;
+}
+
+.studio-app .conversation-scene .voice-stage::before,
+.studio-app .conversation-scene .voice-stage::after,
+.tactile-screws > i {
+  content: '';
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  background: var(--tui-screw) center / contain no-repeat;
+  opacity: 0.78;
+  pointer-events: none;
+}
+
+.studio-app .conversation-scene .voice-stage::before { top: 10px; left: 10px; }
+.studio-app .conversation-scene .voice-stage::after { top: 10px; right: 10px; }
+
+.tactile-screws {
+  position: static;
+  pointer-events: none;
+}
+
+.tactile-screws > i:first-child { bottom: 10px; left: 10px; }
+.tactile-screws > i:last-child { bottom: 10px; right: 10px; }
+
+.tactile-vents {
+  position: absolute;
+  top: 11px;
+  right: 34px;
+  width: min(26%, 168px);
+  height: 20px;
+  background: var(--mf-slot) 0 0 / 12px 20px repeat-x;
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+.studio-app .studio-wave {
+  background: var(--tui-well-fill);
+  box-shadow: var(--tui-inset);
+  border-radius: 10px;
+  border: 1px solid var(--tui-rule);
+  padding: 10px 14px;
+  color: var(--tui-accent);
+  top: max(15%, 36px);
+  right: max(3%, 26px);
+  height: min(70%, calc(100% - 56px));
+}
+
+/* Brushed metal nameplate cards */
+.studio-app .studio-cards > * {
+  background: var(--cpl-brush), linear-gradient(to bottom, var(--cpl-plate-hi), var(--cpl-plate));
+  border: 1px solid var(--tui-rule);
+  box-shadow: var(--tui-raised);
+  border-radius: 14px;
+}
+
+.studio-app .studio-summary {
+  position: relative;
+}
+
+.studio-app .studio-summary b {
+  color: var(--tui-ink);
+}
+
+.studio-app .studio-summary:hover:not(:disabled) {
+  background: var(--cpl-brush), linear-gradient(to bottom, var(--tui-face-hi), var(--cpl-plate-hi));
+  border-color: var(--tui-accent-lo);
+}
+
+/* Engraved keycap badges for global voice commands */
+.studio-app .scene-common code {
+  padding: 4px 9px;
+  border-radius: 5px;
+  background: var(--tui-well-fill);
+  box-shadow: var(--tui-inset);
+  border: 1px solid var(--tui-rule);
+  color: var(--tui-ink);
+  font-size: 11px;
+}
+
+/* Brushed metal plates for project history items */
+.studio-app .history-ledger {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--tui-well-fill);
+  box-shadow: var(--tui-inset);
+  border: 1px solid var(--tui-rule);
+}
+
+.studio-app .history-ledger > button {
+  padding: 13px 16px;
+  border: 1px solid var(--tui-rule);
+  border-radius: 8px;
+  background: var(--cpl-brush), linear-gradient(to bottom, var(--cpl-plate-hi), var(--cpl-plate));
+  box-shadow: var(--tui-raised);
+  color: var(--tui-ink);
+  transition: transform 140ms var(--tui-ease), box-shadow 140ms var(--tui-ease);
+}
+
+.studio-app .history-ledger > button:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: var(--cpl-brush), linear-gradient(to bottom, var(--tui-face-hi), var(--cpl-plate-hi));
+  border-color: var(--tui-accent-lo);
+}
+
+.studio-app .history-ledger > button:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: var(--tui-pressed);
+}
+
+/* Archive hardware counters + Tactile Odometer */
+.studio-app .archive-metrics {
+  gap: 14px;
+}
+
+.studio-app .archive-metrics > div {
+  background: var(--cpl-brush), linear-gradient(to bottom, var(--cpl-plate-hi), var(--cpl-plate));
+  border: 1px solid var(--tui-rule);
+  border-radius: 12px;
+  box-shadow: var(--tui-raised);
+  padding: 14px 18px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.studio-app .archive-metrics > div.metric-attention {
+  border-color: color-mix(in oklab, var(--tui-red) 55%, var(--tui-rule));
+}
+
+.studio-app .archive-metrics > div > span:not(.tactile-odometer-host):not(.tactile-odometer-placeholder) {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--tui-ink-2);
+}
+
+.tactile-sr-metric {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.studio-app .archive-metrics .tactile-odometer-host {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.studio-app .archive-metrics .tactile-odometer-host .od {
+  font-size: var(--od-size);
+  line-height: 1;
+}
+
+.studio-app .archive-metrics .tactile-odometer-host .od span:not(.od-n):not(.od-m):not(.od-glyph):not(.od-prefix):not(.od-suffix):not(.od-label) {
+  font-size: inherit;
+  line-height: 1;
+}
+
+.studio-app .archive-metrics .tactile-odometer-host .od .od-n,
+.studio-app .archive-metrics .tactile-odometer-host .od .od-m,
+.studio-app .archive-metrics .tactile-odometer-host .od .od-glyph {
+  font-size: 0.92em;
+  line-height: 1;
+}
+
+.studio-app .archive-metrics .tactile-odometer-host .od-face,
+.studio-app .archive-metrics .tactile-odometer-host .od-n {
+  color: var(--od-figure);
+  line-height: 1;
+}
+
+.studio-app .archive-metrics .tactile-odometer-host .od-m {
+  color: transparent;
+}
+
+.studio-app .archive-metrics > div > span.tactile-odometer-placeholder {
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--tui-ink-3);
+  padding: 4px 8px;
+}
+
+.studio-app .archive-modes button {
+  color: var(--tui-ink-2);
+}
+
+.studio-app .archive-modes button[aria-pressed='true'] {
+  background: linear-gradient(to bottom, var(--tui-face-hi), var(--tui-face));
+  border-color: var(--tui-rule);
+  box-shadow: var(--tui-raised);
+  color: var(--tui-accent);
+}
+
+/* Hardware toggle track with knurled thumb */
+.studio-app .switch-track {
+  background: var(--tui-well-fill);
+  box-shadow: var(--tui-inset);
+}
+
+.studio-app .switch-track i {
+  background:
+    repeating-linear-gradient(90deg, transparent 0 2px, rgb(0 0 0 / 0.25) 2px 3px) center / 7px 7px no-repeat,
+    linear-gradient(to bottom, var(--tui-face-hi), var(--tui-face));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+}
+
+.studio-app .archive-switch {
+  color: var(--tui-ink-2);
+}
+
+.studio-app .archive-switch[aria-checked='true'] .switch-track {
+  background: var(--tui-accent);
+}
+
+.studio-app .archive-switch[aria-checked='true'] .switch-track i {
+  background:
+    repeating-linear-gradient(90deg, transparent 0 2px, rgb(255 255 255 / 0.28) 2px 3px) center / 7px 7px no-repeat,
+    var(--tui-accent-ink);
+}
+
+html[data-finish='aluminium'] .studio-app .archive-switch[aria-checked='true'] .switch-track i {
+  background:
+    repeating-linear-gradient(90deg, transparent 0 2px, rgb(0 0 0 / 0.22) 2px 3px) center / 7px 7px no-repeat,
+    var(--tui-accent-ink);
+}
+
+/* FAQ-drawer style recessed tray & liftable cards for archive ledger & station health */
+.studio-app .queue-rows,
+.studio-app .station-health-list {
+  padding: 12px 10px 6px;
+  border-radius: 12px;
+  background: var(--tui-well-fill);
+  box-shadow: var(--tui-inset);
+  border: 1px solid var(--tui-rule);
+}
+
+.studio-app .queue-row,
+.studio-app .station-health-list li {
+  background: var(--fq-fibre), linear-gradient(to bottom, var(--fq-card-hi), var(--fq-card-bg));
+  color: var(--fq-card-ink);
+  border: 1px solid var(--tui-rule);
+  border-radius: 6px;
+  padding: 0 14px;
+  margin-bottom: 6px;
+  box-shadow:
+    inset 0 1px 0 var(--tui-hl),
+    0 -2px 6px -3px rgb(0 0 0 / 0.45),
+    0 2px 4px rgb(0 0 0 / 0.25);
+  transition: transform 180ms var(--tui-ease), box-shadow 180ms var(--tui-ease);
+}
+
+.studio-app .station-health-list li + li {
+  border-top: 1px solid var(--tui-rule);
+}
+
+.studio-app .queue-row:not([open]):hover {
+  transform: translateY(-2px);
+}
+
+.studio-app .queue-row[open] {
+  transform: translateY(-3px);
+  box-shadow:
+    inset 0 1px 0 var(--tui-hl),
+    0 8px 16px -8px rgb(0 0 0 / 0.55);
+}
+
+.studio-app .queue-row strong,
+.studio-app .station-health-list summary {
+  color: var(--fq-card-ink);
+}
+
+.studio-app .queue-row small,
+.studio-app .queue-row summary > span,
+.studio-app .queue-row > p,
+.studio-app .station-health-list p {
+  color: var(--fq-card-ink-2);
+}
+
+.studio-app .queue-row > small {
+  display: block;
+  padding-bottom: 14px;
+}
+
+.studio-app .archive-outcome {
+  background: var(--tui-noise), linear-gradient(to bottom, var(--tui-face-hi), var(--tui-face));
+  border: 1px solid var(--tui-rule);
+  border-left: 3px solid var(--tui-accent);
+  border-radius: 10px;
+  box-shadow: var(--tui-raised);
+}
+
+.studio-app .archive-outcome.attention {
+  border-left-color: var(--tui-amber);
+}
+
+.studio-app .archive-outcome p {
+  color: var(--tui-ink-2);
+}
+
+.studio-app .archive-progress {
+  background: var(--tui-progress-bg);
+  border-bottom-color: var(--tui-rule);
+  color: var(--tui-ink);
+}
+
+.studio-app .archive-progress small,
+.studio-app .archive-progress > span:last-child {
+  color: var(--tui-ink-2);
+}
+
+/* Aluminium light finish readability & contrast fixes */
+html[data-finish='aluminium'] .studio-app button:focus-visible,
+html[data-finish='aluminium'] .studio-app input:focus-visible,
+html[data-finish='aluminium'] .studio-project-dialog button:focus-visible,
+html[data-finish='aluminium'] .studio-project-dialog input:focus-visible,
+html[data-finish='aluminium'] .dialog button:focus-visible,
+html[data-finish='aluminium'] .dialog input:focus-visible,
+html[data-finish='aluminium'] .project-select:focus-visible,
+html[data-finish='aluminium'] .project-select[data-popup-open] {
+  outline: 2px solid var(--tui-accent);
+  outline-offset: 2px;
+}
+
+html[data-finish='aluminium'] .studio-app .studio-text,
+html[data-finish='aluminium'] .studio-app .mode-setting,
+html[data-finish='aluminium'] .studio-app .catalog-status,
+html[data-finish='aluminium'] .studio-app .catalog-status button,
+html[data-finish='aluminium'] .studio-app .studio-account {
+  color: var(--tui-ink-2);
+}
+
+html[data-finish='aluminium'] .studio-app .sidebar-dot-key i,
+html[data-finish='aluminium'] .studio-app .project-command-dot,
+html[data-finish='aluminium'] .studio-app .workbench-state > i {
+  background: var(--tui-accent);
+}
+
+html[data-finish='aluminium'] .studio-app .workbench-state.attention {
+  color: #8f5600;
+}
+
+html[data-finish='aluminium'] .studio-app .workbench-state.attention > i {
+  background: #b77000;
+}
+
+html[data-finish='aluminium'] .studio-app .catalog-error,
+html[data-finish='aluminium'] .studio-app .queue-row summary > span.row-attention {
+  color: #7d4c00;
+}
+
+html[data-finish='aluminium'] .studio-app .archive-alert {
+  background: #f5ebd4;
+  border-left-color: #b7811e;
+  color: #4f3a11;
+}
+
+html[data-finish='aluminium'] .studio-app .archive-alert strong {
+  color: #362709;
+}
+
+html[data-finish='aluminium'] .studio-app .studio-error,
+html[data-finish='aluminium'] .error-banner {
+  background: #f7dfdf;
+  border-color: #b94f4d;
+  color: #5d1f1e;
+}
+
+html[data-finish='aluminium'] .studio-app .station-health [data-status='ok'],
+html[data-finish='aluminium'] .studio-app .station-health-list [data-status='ok'] {
+  color: #205c25;
+}
+
+html[data-finish='aluminium'] .studio-app .station-health [data-status='warn'],
+html[data-finish='aluminium'] .studio-app .station-health-list [data-status='warn'] {
+  color: #7c4d00;
+}
+
+html[data-finish='aluminium'] .studio-app .station-health [data-status='fail'],
+html[data-finish='aluminium'] .studio-app .station-health-list [data-status='fail'] {
+  color: #9e261a;
+}
+
+/* Bottom hardware dock: recessed status strip with 3D lamp + knurled finish slide switch */
+.studio-app .session-dock {
+  height: auto;
+  min-height: 64px;
+  padding-block: 6px;
+  background: var(--tui-noise), linear-gradient(to bottom, var(--tui-face-hi), var(--tui-face));
+  border-top: 1px solid var(--tui-rule);
+  box-shadow: inset 0 1px 0 var(--tui-hl), 0 -4px 16px rgb(0 0 0 / 0.16);
+}
+
+.studio-app .session-state {
+  padding: 5px 12px 5px 10px;
+  border-radius: 9px;
+  background: var(--tui-well-fill);
+  box-shadow: var(--tui-inset);
+  border: 1px solid var(--tui-rule);
+}
+
+.studio-app .session-state small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 210px;
+}
+
+.studio-app .session-state > i.tactile-lamp {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: radial-gradient(circle at 35% 30%, #7d867f, #3e4540 70%, #242925);
+  box-shadow:
+    inset 0 1px 2px rgb(0 0 0 / 0.65),
+    0 0 0 2px var(--tui-well),
+    0 1px 0 var(--tui-hl);
+  transition: background 180ms var(--tui-ease), box-shadow 180ms var(--tui-ease);
+}
+
+.studio-app .session-state > i.tactile-lamp.ready {
+  background: radial-gradient(circle at 35% 30%, #eaffdf, var(--tui-green) 58%, #226625);
+  box-shadow:
+    inset 0 1px 1px rgb(255 255 255 / 0.65),
+    0 0 0 2px var(--tui-well),
+    0 0 10px rgb(127 224 102 / 0.65);
+}
+
+.studio-app .session-state > i.tactile-lamp.warn {
+  background: radial-gradient(circle at 35% 30%, #fff0c7, var(--tui-amber) 58%, #8f5800);
+  box-shadow:
+    inset 0 1px 1px rgb(255 255 255 / 0.65),
+    0 0 0 2px var(--tui-well),
+    0 0 8px rgb(242 159 5 / 0.5);
+}
+
+/* Sliding knurled finish selector */
+.tactile-finish-switch {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  padding: 3px;
+  border-radius: 7px;
+  background: var(--tui-well-fill);
+  box-shadow: var(--tui-inset);
+  border: 1px solid var(--tui-rule);
+  flex-shrink: 0;
+  isolation: isolate;
+}
+
+.tactile-finish-switch::before {
+  content: '';
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: 5px;
+  background:
+    repeating-linear-gradient(90deg, transparent 0 2px, rgb(var(--tui-sh) / 0.16) 2px 3px, var(--tui-hl) 3px 4px) center bottom 2px / 14px 4px no-repeat,
+    linear-gradient(to bottom, var(--tui-face-hi), var(--tui-face));
+  border: 1px solid var(--tui-rule);
+  box-shadow: var(--tui-raised);
+  transition: transform 180ms var(--tui-ease);
+  z-index: -1;
+}
+
+.tactile-finish-switch[data-finish='aluminium']::before {
+  transform: translateX(100%);
+}
+
+.tactile-finish-switch button {
+  border: 0;
+  background: transparent;
+  color: var(--tui-ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 9px;
+  border-radius: 5px;
+  line-height: 1.2;
+}
+
+.tactile-finish-switch button:hover:not(:disabled) {
+  background: transparent;
+  color: var(--tui-ink);
+}
+
+.tactile-finish-switch button[aria-pressed='true'] {
+  background: transparent;
+  color: var(--tui-ink);
+}
+
+.studio-app .voice-button,
+.studio-app .dock-icon,
+.studio-app .dock-close {
+  color: var(--tui-ink-2);
+}
+
+.dialog-backdrop {
+  z-index: 80;
+}
+
+.dialog {
+  z-index: 81;
+}
+
+/* Unified machined dialogs & portaled popups in BOTH graphite and aluminium */
+.studio-project-dialog,
+.dialog,
+.project-select-popup {
+  background: var(--tui-noise), linear-gradient(170deg, var(--tui-face-hi), var(--tui-face));
+  border-color: var(--tui-rule);
+  box-shadow: var(--tui-raised);
+  color: var(--tui-ink);
+}
+
+.dialog-header h2,
+.picker-title h2,
+.form-label {
+  color: var(--tui-ink);
+}
+
+.dialog-description,
+.dialog-project,
+.picker-description,
+.picker-create label,
+.field-help,
+.picker-title button,
+.dialog .icon-button,
+.dialog .text-button,
+.picker-search,
+.picker-search kbd {
+  color: var(--tui-ink-2);
+}
+
+.picker-search,
+.project-select,
+.dialog input {
+  background: var(--tui-well-fill);
+  border-color: var(--tui-rule);
+  box-shadow: var(--tui-inset);
+  color: var(--tui-ink);
+}
+
+.picker-search input {
+  background: transparent;
+  box-shadow: none;
+  color: var(--tui-ink);
+}
+
+.picker-search input::placeholder,
+.picker-create input::placeholder,
+.dialog input::placeholder {
+  color: var(--tui-ink-3);
+}
+
+.picker-create {
+  border-top-color: var(--tui-rule);
+}
+
+.picker-list button,
+.picker-list p,
+.picker-list button > svg,
+.project-select svg,
+.project-option {
+  color: var(--tui-ink-2);
+}
+
+.picker-list button:hover:not(:disabled),
+.picker-title button:hover:not(:disabled),
+.project-option[data-highlighted],
+.dialog .icon-button:hover:not(:disabled),
+.dialog .text-button:hover:not(:disabled) {
+  background: var(--tui-face-hi);
+  color: var(--tui-ink);
+}
+
+.picker-list button.selected,
+.project-option[data-selected] {
+  background: var(--tui-select-bg);
+  color: var(--tui-select-ink);
+}
+
+.picker-list button.selected > svg {
+  color: var(--tui-select-ink);
+}
+
+.project-option-check {
+  color: var(--tui-accent);
+}
+
+.dialog .secondary {
+  background: linear-gradient(to bottom, var(--tui-face-hi), var(--tui-face));
+  border-color: var(--tui-rule);
+  box-shadow: var(--tui-raised);
+  color: var(--tui-ink);
+}
+
+.dialog .secondary:hover:not(:disabled) {
+  background: var(--tui-face-hi);
+  color: var(--tui-ink);
+}
+
+.dialog .primary {
+  background: linear-gradient(to bottom, var(--tui-accent-hi), var(--tui-accent));
+  border-color: var(--tui-accent-lo);
+  color: var(--tui-accent-ink);
+}
+
+.dialog .primary:hover:not(:disabled) {
+  background: var(--tui-accent-hi);
+}
+
+html[data-finish='aluminium'] .voice-saved {
+  color: #205c25;
+}
+
+@media (max-width: 1100px), (max-height: 720px) {
+  .studio-app .conversation-scene .voice-stage {
+    padding: 34px 30px 24px;
+  }
+  .tactile-vents {
+    width: min(22%, 132px);
+    height: 16px;
+    background-size: 10px 16px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .studio-app .session-dock {
+    height: auto;
+    min-height: 62px;
+    padding-block: 6px;
+  }
+  .studio-app .session-state small {
+    max-width: 150px;
+  }
+  .studio-app .archive-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .studio-app .archive-metrics > div {
+    padding: 12px;
+    gap: 8px;
+  }
+  .tactile-finish-switch button {
+    padding: 4px 6px;
+    font-size: 10px;
+  }
+}
+
+@media (max-width: 850px) {
+  .tactile-finish-switch button {
+    padding: 4px 5px;
+    font-size: 10px;
+  }
+  .studio-app .session-state {
+    padding: 5px 10px;
+  }
+}
+
+@media (max-height: 680px) {
+  .studio-app .conversation-scene .voice-stage {
+    padding: 32px 30px 24px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tactile-finish-switch::before,
+  .studio-app .studio-primary,
+  .studio-app .studio-cards .scene-command .studio-secondary,
+  .studio-app .history-ledger > button,
+  .studio-app .queue-row,
+  .studio-app .station-health-list li {
+    transition: none;
+  }
+}

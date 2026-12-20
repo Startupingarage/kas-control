@@ -5,7 +5,9 @@ if [ "$#" -ne 2 ]; then
     echo 'Usage: sh native/build-alisa-0.3.10.sh ALISA_CHECKOUT INPUT_DIRECTORY' >&2
     exit 2
 fi
-patch=$(cd "$(dirname "$0")" && pwd)/patches/alisa-voice-0.3.10.patch
+native=$(cd "$(dirname "$0")" && pwd)
+patch="$native/patches/alisa-voice-0.3.10.patch"
+dialogue="$native/patches/live-dialogue.patch"
 inputs=$(cd "$2" && pwd)
 cd "$1"
 expected=24806ecaea2258bbaa0c779ebceb9fdfeebc66fb
@@ -22,12 +24,19 @@ fi
 HASHES
 )
 
-if git apply --reverse --check "$patch" 2>/dev/null; then
+if git apply --reverse --check "$dialogue" 2>/dev/null; then
+    echo 'Kas Control dialogue patch already applied'
+elif git apply --reverse --check "$patch" 2>/dev/null; then
     echo 'Kas Control patch already applied'
 else
     git apply --check "$patch"
     git apply "$patch"
 fi
+if ! git apply --reverse --check "$dialogue" 2>/dev/null; then
+    git apply --check "$dialogue"
+    git apply "$dialogue"
+fi
+install -m 644 "$native/live_dialogue.hpp" engines/native/native/live_dialogue.hpp
 
 tar -xzf "$inputs/alisa-voice-sources.tar.gz" --strip-components=1
 mkdir -p engines/native/toolchains
